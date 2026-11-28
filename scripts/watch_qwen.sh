@@ -19,7 +19,23 @@ if [ ! -f "$LOG" ]; then echo "brak logu: $LOG"; exit 1; fi
 LAST=$(tr '\r' '\n' < "$LOG" | grep -E '[0-9]+/[0-9]+ \[' | tail -1)
 STEP=$(echo "$LAST" | grep -oE '[0-9]+/[0-9]+' | head -1)
 CUR=${STEP%%/*}; TOT=${STEP##*/}
+# UWAGA: ostatni pasek jest czesto TUZ PO checkpointcie (co SAVE_STEPS), wiec
+# jego s/it jest zawyzone (zapis adaptera + optimizer.pt). Dlatego liczymy
+# SREDNIA z calego logu - to ona daje prawdziwa prognoze.
 SPEED=$(echo "$LAST" | grep -oE '[0-9.]+s/it' | tail -1)
+# Srednia TYLKO z paskow biezacego treningu (total = $TOT). Log moze zawierac
+# paski z innych przebiegow (smoke /531, filtrowanie /17634, eval /100) - ich
+# s/it zanizyloby srednia nawet 20x.
+AVG_SPEED=$(tr '\r' '\n' < "$LOG" \
+    | grep -oE "[0-9]+/${TOT} \[[0-9:]+<[0-9:]+, [0-9.]+s/it" \
+    | grep -oE '[0-9.]+s/it' | tr -d 's/it' \
+    | awk '{s+=$1; n++} END {if (n>0) printf "%.2f", s/n}')
+# ETA z sredniego tempa (dokladniejsze niz z ostatniego paska)
+ETA_AVG=""
+if [ -n "${CUR:-}" ] && [ -n "${TOT:-}" ] && [ -n "${AVG_SPEED:-}" ]; then
+    ETA_AVG=$(awk -v c="$CUR" -v t="$TOT" -v s="$AVG_SPEED" \
+        'BEGIN {r=(t-c)*s; printf "%dh %02dm", int(r/3600), int((r%3600)/60)}')
+fi
 ETA=$(echo "$LAST" | grep -oE '<[0-9:]+' | tail -1 | tr -d '<')
 DONE=$(echo "$LAST" | grep -oE '\[[0-9:]+<' | head -1 | tr -d '[<')
 
@@ -37,9 +53,9 @@ echo "=============================================="
 printf " faza:      %s\n" "$PHASE"
 printf " krok:      %s / %s   (%s%%)\n" "${CUR:-?}" "${TOT:-?}" "$PCT"
 printf " loss:      %s\n" "${LOSS:-?}"
-printf " tempo:     %s\n" "${SPEED:-?}"
+printf " tempo:     %s   (srednia: %s)\n" "${SPEED:-?}" "${AVG_SPEED:-?}s/it"
 printf " policzone: %s\n" "${DONE:-?}"
-printf " zostalo:   %s\n" "${ETA:-?}"
+printf " zostalo:   %s   (wg sredniej: %s)\n" "${ETA:-?}" "${ETA_AVG:-?}"
 echo "----------------------------------------------"
 nvidia-smi --query-gpu=utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw \
     --format=csv,noheader 2>/dev/null \
