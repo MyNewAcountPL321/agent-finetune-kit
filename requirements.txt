@@ -1,0 +1,28 @@
+# Wersje z dzialajacego srodowiska (listopad 2026, RTX 4090, CUDA 13.0, WSL2).
+# UWAGA: Unsloth jest wrazliwy na wersje - jesli cos nie dziala, zsynchronizuj je
+# z aktualnym docs.unsloth.ai zamiast zmieniac pojedynczo.
+
+torch==2.14.1
+triton==3.8.0
+unsloth==2026.11.12
+unsloth_zoo            # przychodzi z unsloth
+trl==1.15.0
+transformers==5.17.0
+peft==0.22.0
+bitsandbytes==0.50.2
+datasets
+accelerate
+sentencepiece
+protobuf
+
+# --- flash-attention: NIE instaluj na sile ---
+# flash-attn 2.8.x nie ma wheeli na PyPI (tylko zrodla) -> kompilacja 30-90 min
+# i ryzyko zepsucia srodowiska. Unsloth uzywa xformers (memory_efficient_attention).
+xformers==0.0.36
+mslk                   # WYMAGANE przez xformers 0.0.36; bez tego trening 16K = 142 s/krok
+                       # instalacja: pip install -U mslk --index-url https://download.pytorch.org/whl/cu130
+
+# --- narzedzia pomocnicze ---
+huggingface_hub
+requests
+jinja2

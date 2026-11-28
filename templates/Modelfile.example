@@ -1,0 +1,17 @@
+# WZOR Modelfile dla Ollamy. Uzupelnij wedlug pliku 06, krok 2.
+# 1) FROM: sciezka do Twojego .gguf (slashe /, nawet na Windows)
+# 2) TEMPLATE i PARAMETER stop: skopiuj z oficjalnego Bielika:
+#      ollama show --modelfile hf.co/speakleash/Bielik-11B-v3.0-Instruct-GGUF:Q4_K_M
+#    i wklej TUTAJ w miejsce ponizszego komentarza. Szablon musi byc ten sam,
+#    co uzywany w treningu (tokenizer.apply_chat_template).
+
+FROM /opt/agent-finetune/models/bielik-krypto-run01/gguf_q8_0/model-Q8_0.gguf
+
+# >>> WKLEJ TU linie TEMPLATE """...""" oraz PARAMETER stop ... z oficjalnego Bielika <<<
+
+PARAMETER num_ctx 8192
+PARAMETER temperature 0.2
+PARAMETER top_p 0.9
+PARAMETER repeat_penalty 1.05
+
+SYSTEM """Jestes lokalnym asystentem programisty specjalizujacym sie w systemach krypto (protokoly, portfele, kontrakty, cross-chain, bezpieczenstwo). Odpowiadaj po polsku, jesli uzytkownik pisze po polsku. Uzywaj szkieletu: Zrozumienie, Plan, Rozwiazanie, Weryfikacja, Pulapki. Nie zmyslaj funkcji bibliotek - gdy nie jestes pewien, powiedz to i wskaz, co sprawdzic."""

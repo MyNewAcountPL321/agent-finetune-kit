@@ -1,0 +1,152 @@
+# 🎓 agent-finetune-kit — jak z prawdziwych sesji agenta zrobić własnego eksperta
+
+Zestaw skryptów i przewodników do **douczania lokalnego modelu LLM (QLoRA) na
+własnych danych agentowych** — czyli na tym, co naprawdę robił Twój agent w konsoli
+(Cline / Claude Code / inne), a nie na wymyślonych przykładach.
+
+> **Główna idea:** publiczne datasety uczą model *jak wygląda dobra odpowiedź*.
+> Ten kit uczy model **jak agent myśli i działa** — bo bierze surowe sesje
+> (thinking → wywołanie narzędzia → wynik → decyzja) i zamienia je w lekcje
+> treningowe. Do tego dokłada wiedzę domenową i język.
+
+---
+
+## Co ten kit potrafi
+
+| Krok | Skrypt | Co robi |
+|---|---|---|
+| 1. Zbierz kod/teorię | `make_packets.py` | dzieli repozytoria na „paczki" dla nauczyciela |
+| 2. Zrób lekcje | `gen_lessons_from_packets.py` | nauczyciel (API) pisze lekcje: plan → kod → test → pułapki |
+| 3. **Wytnij odmowy** | `refusal_filter.py` | usuwa wzorce „Jako AI nie mogę…" (uczą cenzury!) |
+| 4. Waliduj | `validate_data.py`, `exec_filter.py` | składnia, uruchomienie kodu, sekrety, duplikaty |
+| 5. **Zamień sesje agenta na lekcje** | `cline_sessions_to_lessons.py` | sesje Cline → lekcje z narzędziami, cięte na okna |
+| 6. **Zbuduj dataset** | `build_qwen_dataset.py` | łączy wszystko, jednolici format, dzieli train/eval |
+| 7. **Zakwalifikuj lekcje agentowe** | `validate_cline_lessons.py` | spójność pętli narzędzi, wymagane parametry, limit tokenów |
+| 8. Trenuj | `train.py`, `train_qwen.sh` | QLoRA + maskowanie strat tylko na turach asystenta |
+| 9. Uruchom | `merge_lora.py`, `export_gguf.py`, `serve_llamacpp.sh` | scal, skwantyzuj, podłącz do Cline |
+
+Dodatkowo: `review_cline_models.py` (audyt jakości per model), `analyze_thinking.py`
+(ile jest rozumowania i w jakim języku), `gen_pl_glossary.py` + `dict_to_lessons.py`
+(lekcje językowe PL↔EN).
+
+---
+
+## Najważniejsze lekcje z tego projektu (i błędy, których nie warto powtarzać)
+
+1. **Format narzędzi musi być natywny dla modelu.** Sesje Cline zapisujemy w formacie
+   OpenAI, ale trening renderuje je **szablonem czatu modelu** → dopiero to daje
+   natywne `<tool_call>`. Nie trenuj na surowym formacie klienta.
+2. **Strata tylko na turach asystenta.** Bez tego model uczy się *przewidywać wyniki
+   narzędzi*, czyli je zmyślać. Wymaga `{% generation %}` w szablonie czatu.
+3. **`{% generation %}` musi objąć też `<|im_end|>`** — inaczej model nie uczy się kończyć.
+4. **Długie sesje trzeba CIĄĆ NA OKNA, nie obcinać.** 520 sesji → 3 982 lekcje
+   (8× więcej danych) po pocięciu na okna ≤ `max_seq`.
+5. **pyarrow (Arrow) dopelnia brakujące klucze jako `None`** przy scalaniu schematu →
+   szablon musi pomijać `None`/puste, inaczej pada albo wstawia „None" do parametrów.
+6. **Odmowy trzeba wycinać z danych** — inaczej model uczy się odmawiać.
+7. **Szacunek „znaki/3" na tokeny ZAWIÓDŁ.** Licz prawdziwym tokenizerem.
+8. **`dxgkio_make_resident: Ioctl failed: -12`** w `dmesg` = brak VRAM w WSL2.
+   Objaw: GPU 100%, moc ~87 W, krok nigdy się nie kończy. Zmniejsz `rank`/`max-seq`.
+
+---
+
+## Dane w tym repo (i czego świadomie NIE ma)
+
+| Zawartość | Status | Dlaczego |
+|---|---|---|
+| `data/bielik_sample.jsonl` (500 lekcji) | ✅ **jest** | próbka wiedzy domenowej (krypto-kod) — pokazuje format |
+| `examples/` | ✅ **jest** | przykładowe lekcje i zadania |
+| `templates/` | ✅ **jest** | szablon czatu, schematy narzędzi, prompt Cline |
+| pełny zbiór domenowy (10 722 lekcje) | ❌ **nie ma** | 73 MB — trzymaj na HuggingFace i podlinkuj |
+| **sesje agenta z Cline** | ❌ **NIE MA I NIE BĘDZIE** | zawierają prywatny kod, ścieżki i nazwy projektów |
+
+> ⚠️ **Sesje agenta są najcenniejszą częścią metody, ale też najbardziej prywatną.**
+> Ten kit daje **narzędzia**, żebyś zrobił z własnych sesji to samo u siebie —
+> dane zostają u Ciebie. Nie publikuj cudzych/prywatnych sesji.
+
+### Jak dodać pełny zbiór domenowy
+
+```bash
+# 1. wrzuć na HuggingFace (dataset)
+huggingface-cli upload <twoj-user>/<nazwa-datasetu> data/train_split.jsonl
+
+# 2. w README podaj link i policz skład
+# 3. albo zostaw lokalnie — skrypty i tak czytają z dysku
+```
+
+---
+
+## Szybki start
+
+```bash
+# 1. Środowisko (WSL2 + CUDA + Unsloth)
+python -m venv ~/ai/venv && source ~/ai/venv/bin/activate
+pip install -r requirements.txt
+
+# 2. Sesje agenta -> lekcje (pracuj na KOPII, nie na oryginałach!)
+mkdir -p dataset_cline/sessions_raw
+cp -r ~/.cline/data/sessions/. dataset_cline/sessions_raw/
+python scripts/cline_sessions_to_lessons.py --out dataset_cline/cline_lessons.jsonl
+
+# 3. Kwalifikacja lekcji
+python scripts/validate_cline_lessons.py --in dataset_cline/cline_lessons.jsonl --max-seq 8192 --stats
+
+# 4. Dataset (dodaj swoje dane domenowe i językowe)
+python scripts/build_qwen_dataset.py --stats
+
+# 5. Smoke test (ZAWSZE), potem pełny trening
+./scripts/train_qwen.sh --smoke
+./scripts/train_qwen.sh
+```
+
+---
+
+## Struktura repo
+
+```
+docs/        przewodniki krok po kroku (00-19)
+scripts/     cały pipeline (Python + bash)
+templates/   szablon czatu, schematy narzędzi, prompt systemowy Cline, Modelfile
+examples/    przykładowe lekcje (format)
+tests/       zadania A/B i bramki jakości agenta
+```
+
+---
+
+## Czego w repo NIE MA (i dlaczego)
+
+- **danych treningowych** — zawierają prywatny kod, ścieżki i potencjalnie sekrety,
+- **wag modeli** (dziesiątki GB),
+- **kluczy API**.
+
+Patrz `.gitignore` — jest tak ustawiony, żeby to nie wyciekło przypadkiem.
+**Zanim opublikujesz swoje dane, przeczytaj `SANITIZE_CHECKLIST.md`.**
+
+---
+
+## Wymagania
+
+- GPU ≥ 24 GB (testowane: RTX 4090), Linux/WSL2
+- Python 3.12, PyTorch 2.x, `unsloth`, `trl`, `peft`, `bitsandbytes`, `transformers`
+- Dla GGUF: `llama.cpp`
+- Dla eksportu narzędzi: `llama-server --jinja`
+
+---
+
+## Status / wyniki (przykład z projektu autora)
+
+- baza: **Qwen3-Coder-30B-A3B** (MoE: 30 mld parametrów, ~3 mld aktywnych) — wariant abliterated
+- dane: **17 634 lekcje / 81 mln tokenów**
+  (59% wiedza domenowa, 20% sesje agenta, 20% język polski)
+- 929 sesji agenta → 3 982 lekcje, **536 linii odmów wyciętych**
+- QLoRA na 4090 (4-bit), maskowanie strat tylko na asystencie
+
+---
+
+## Licencja
+
+Kod: MIT (lub wybierz własną).
+Przewodniki w `docs/`: CC BY 4.0.
+
+**Uwaga:** sprawdź licencje danych, których używasz (repozytoria kodu, słowniki,
+korpusy) — nie wszystko wolno redystrybuować.

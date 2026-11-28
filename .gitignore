@@ -1,0 +1,68 @@
+# ============================================================================
+#  .gitignore - KRYTYCZNE. Bez tego wypchniesz dane i sekrety na GitHub.
+# ============================================================================
+
+# --- DANE TRENINGOWE (moga zawierac prywatny kod, sciezki, sekrety!) ---
+dataset_cline/
+dataset_qwen/
+dataset_wartosciowy/
+data_pl/
+teacher_out/
+packets/
+raw/
+raw_packets/
+extra/
+lekcje_claudeopus/
+do szkolenia/
+audytmost/
+examples/*.private.jsonl
+
+# UWAGA: zawartosc data/ jest ignorowana, ALE probka przykladowa wchodzi do repo.
+# Git nie "od-ignoruje" pliku w zignorowanym KATALOGU, dlatego ignorujemy
+# zawartosc (data/*), a nie katalog (data/).
+data/*
+!data/bielik_sample.jsonl
+
+# --- WAGI I MODELE (dziesiatki GB) ---
+models/
+*.safetensors
+*.bin
+*.gguf
+*.pt
+*.pth
+*.ckpt
+hf_cache/
+unsloth_compiled_cache/
+
+# --- WYNIKI TRENINGU ---
+runs/
+wandb/
+outputs/
+checkpoint-*/
+
+# --- SEKRETY I KONFIG LOKALNY ---
+.env
+.env.*
+*.key
+*.pem
+tokens.txt
+*hf_token*
+*api_key*
+secrets/
+
+# --- ARCHIWA I DZIWNE FORMATY ---
+*.rar
+*.zip
+*.7z
+*.tar
+*.tar.gz
+
+# --- SYSTEMOWE ---
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
