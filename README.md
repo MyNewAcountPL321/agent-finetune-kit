@@ -311,25 +311,7 @@ stdlib, więc cały pipeline kończy się w kilka sekund.
 
 ---
 
-## 🔒 Ochrona przed wyciekami
 
-Raz wypchnięta prywatna ścieżka **zostaje w historii gita na zawsze** — `git log -p`
-ją pokaże, a po `force push` GitHub i tak trzyma stary obiekt przez jakiś czas.
-
-Dlatego w repo jest skaner + hook pre-commit:
-
-```bash
-bash scripts/install_hooks.sh     # jednorazowo po klonie
-```
-
-Od tej pory `git commit` **odmówi**, jeśli w plikach są prywatne dane. Wykrywa
-ścieżki do venv konkretnego użytkownika, adresy IP (poza localhost/RFC 5737/1918),
-tokeny (`ghp_`, `sk-ant-`, `AKIA`…), klucze prywatne — plus **Twoje własne wzorce**
-z `leak_patterns.txt` (gitignored).
-
-Szczegóły i lista false positives: [`SANITIZE_CHECKLIST.md`](SANITIZE_CHECKLIST.md) → pkt 8.
-
----
 
 ## 📖 Zła vs dobra lekcja
 
