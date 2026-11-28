@@ -81,6 +81,11 @@ ZAMIANY = [
      "problem: ktos z zespolu zauwazyl, ze podpis wygenerowany na baseSepolia "
      "przechodzi u nas na opSepolia.",
      "problem: podpis wygenerowany na baseSepolia przechodzi na opSepolia."),
+    # --- opus_bitcoin_bips_ref: lekcja o silent payments (BIP352) ---
+    ("examples/lekcje_opus/opus_bitcoin_bips_ref.jsonl",
+     "w naszym portfelu", "w portfelu"),
+    ("examples/lekcje_opus/opus_bitcoin_bips_ref.txt",
+     "w naszym portfelu", "w portfelu"),
     # --- packets_wallet: dwa backendy storage ---
     ("examples/lekcje_deepseek/packets_wallet.jsonl",
      "trzeci i ostatni. mamy dwa backendy: 'idb' i 'keyValue'.",

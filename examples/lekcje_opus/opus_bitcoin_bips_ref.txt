@@ -601,7 +601,7 @@ odzyskany klucz ofiary: 11111111111111111111111111111111111111111111111111111111
 
 <<<LEKCJA>>>
 <<<USER>>>
-chce dodac wysylanie na silent payments (BIP352, adresy sp1.../tsp1...) w naszym portfelu + skanowanie po stronie odbiorcy. jest reference.py w bips, ale nie rozumiem co dokladnie wchodzi do sumy kluczy wejsc i czemu klucz taproot raz jest negowany raz nie. pokaz dzialajacy przyklad nadawca->odbiorca na tej referencji
+chce dodac wysylanie na silent payments (BIP352, adresy sp1.../tsp1...) w portfelu + skanowanie po stronie odbiorcy. jest reference.py w bips, ale nie rozumiem co dokladnie wchodzi do sumy kluczy wejsc i czemu klucz taproot raz jest negowany raz nie. pokaz dzialajacy przyklad nadawca->odbiorca na tej referencji
 <<<ASSISTANT>>>
 ## Zrozumienie
 Silent payment to ECDH miedzy SUMA kluczy wejsc nadawcy a kluczem `B_scan` odbiorcy, z tweakiem dla kazdego outputu:
