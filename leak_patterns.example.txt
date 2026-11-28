@@ -1,0 +1,30 @@
+# =============================================================================
+#  leak_patterns.example.txt -- WZORCE WLASNE dla scripts/check_no_leaks.sh
+#
+#  Skopiuj do leak_patterns.txt (ten plik jest w .gitignore) i wpisz swoje.
+#  Skanowane sa wszystkie pliki repo (lub tylko te w `git add` z --staged).
+#
+#  Skladnia: jeden wzorzec na linie, dopasowanie DOSLOWNE (grep -F).
+#  Linie zaczynajace sie od # sa ignorowane.
+#
+#  Po co: wzorce uniwersalne (tokeny, /home/<user>/ai/venv) nie znaja Twoich
+#  sciezek ani nazwy uzytkownika. Tutaj wpisujesz je raz i hook ich pilnuje.
+# =============================================================================
+
+# --- sciezki z Twojego komputera (podmien na swoje) ---
+# /mnt/d/TWOJ_PROJEKT
+# /mnt/c/Users/TWOJA_NAZWA
+# /home/TWOJA_NAZWA
+# C:\Users\TWOJA_NAZWA
+
+# --- nazwa uzytkownika w wynikach narzedzi ---
+# Uwaga: nie wpisuj samych krotkich fragmentow slow! "opini" pasuje do
+# polskiego "opinia", "bron" do "zabroniony". Wpisuj pelne, charakterystyczne
+# formy, np.:
+# TWOJA_NAZWA_linux TWOJA_NAZWA_linux
+
+# --- hostname / nazwa komputera ---
+# mojkomputer
+
+# --- nazwy Twoich projektow, ktorych nie chcesz ujawniac ---
+# NAZWA_PRYWATNEGO_PROJEKTU

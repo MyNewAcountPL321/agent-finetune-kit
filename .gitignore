@@ -66,3 +66,6 @@ venv/
 .vscode/
 .DS_Store
 Thumbs.db
+
+# --- wlasne wzorce wyciekow (prywatne, nie commitowane) ---
+leak_patterns.txt
