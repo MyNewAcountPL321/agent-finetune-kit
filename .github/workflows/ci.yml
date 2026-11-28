@@ -1,0 +1,58 @@
+name: CI
+
+# Uruchamia sie na kazdy push i na kazdy pull request.
+# Celowo NIE instaluje torch/unsloth (5+ GB) - testy jednostkowe dzialaja na
+# czystym stdlib, wiec caly pipeline konczy sie w kilka sekund.
+# Skrypty wymagajace GPU (trening, benchmark modelu) sa tylko sprawdzane
+# skladniowo - nie da sie ich uruchomic bez karty.
+
+on: [push, pull_request]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.12"]
+
+    steps:
+      - name: Pobranie repo
+        uses: actions/checkout@v4
+
+      - name: Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Instalacja pytest (tylko to - reszta to stdlib)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pytest==9.2.0
+
+      - name: Testy jednostkowe
+        run: python -m pytest tests/ -v --color=yes
+
+      - name: Autotest agenta (parser Qwen + bezpieczenstwo + ugruntowanie)
+        run: python scripts/run_benchmark_agent.py --selftest
+
+      - name: Skladnia wszystkich skryptow (takze tych GPU)
+        run: python -m compileall -q scripts/ tests/ && echo "Skladnia OK"
+
+      - name: requirements.txt w pelni przypiety
+        run: python scripts/check_pinned_requirements.py
+
+      - name: Benchmark - integralnosc zbioru zadan
+        run: |
+          python - <<'PY'
+          import json, collections
+          rows = [json.loads(l) for l in open("benchmark/benchmark.jsonl", encoding="utf-8")]
+          kats = collections.Counter(r["kat"] for r in rows)
+          print(f"zadan: {len(rows)}")
+          for k, v in sorted(kats.items()):
+              print(f"  {k:18} {v}")
+          assert len(rows) >= 100, "benchmark musi miec >=100 zadan"
+          assert kats["ogolne"] >= 20, "brak testu regresji (kategoria ogolne)"
+          assert kats["web"] >= 12, "brak zadan sieciowych (kategoria web)"
+          print("Benchmark OK")
+          PY
