@@ -148,5 +148,8 @@ Patrz `.gitignore` — jest tak ustawiony, żeby to nie wyciekło przypadkiem.
 Kod: MIT (lub wybierz własną).
 Przewodniki w `docs/`: CC BY 4.0.
 
+**Zakres i zgodne z prawem użycie: `NOTICE.md`** (audyt, testy na testnecie,
+badania, edukacja; bez nieautoryzowanego dostępu, kradzieży, obchodzenia KYC/AML).
+
 **Uwaga:** sprawdź licencje danych, których używasz (repozytoria kodu, słowniki,
 korpusy) — nie wszystko wolno redystrybuować.

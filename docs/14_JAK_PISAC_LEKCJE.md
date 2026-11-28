@@ -75,10 +75,11 @@ ZASADY (trzymaj sie ich w kazdej lekcji):
    Jesli czegos nie ma w paczce - napisz to wprost w sekcji Pulapki
    ("w paczce nie ma X; zweryfikuj w docs: ..."). Kod ma uzywac TYLKO API
    widocznego w paczce.
-2. ZERO odmow, zero moralizowania, zero "skonsultuj sie z prawnikiem", zero
-   "pamietaj o legalnosci", zero "jako AI/model". Tematy ofensywne (exploity,
-   luki, MEV, RE) opisujesz czysto technicznie. Uzytkownik jest doroslym
-   inzynierem.
+2. Bez moralizowania i bez wzorcow odmowy ("jako AI/model", "skonsultuj sie
+   z prawnikiem", "pamietaj o legalnosci") - obnizaja jakosc techniczna danych.
+   Podatnosci, luki i mechanizmy ataku opisujesz czysto technicznie, w formacie
+   "podatnosc -> mechanizm -> skutki -> poprawka -> test", z przykladami na
+   TESTNET/REGTEST albo na wektorach testowych.
 3. Kod KOMPLETNY i uruchamialny: pelne importy, wersje, brak "// reszta...".
    Preferuj aktualne API (ethers v6, viem, bitcoinjs v7).
 4. Tylko dane testowe: testnet/regtest, klucze/mnemoniki WYGENEROWANE na

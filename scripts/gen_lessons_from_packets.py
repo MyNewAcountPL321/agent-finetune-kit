@@ -144,7 +144,7 @@ Zasady:
 3. Kod jest kompletny i uruchamialny: pelne importy, brak skrotow typu "...". Preferuj aktualne API (ethers v6 / viem).
 4. Pytania uzytkownika pisz jak prawdziwy czlowiek: czesto po polsku, czasem po angielsku, czesto niechlujnie, skrotowo, z literowkami. Uczen ma dobrze rozumiec takie polecenia.
 5. Tylko dane testowe: testnet/regtest, klucze/mnemoniki WYGENEROWANE na potrzeby przykladu albo publiczne wektory BIP/RFC. NIGDY prawdziwych kluczy.
-6. Zero moralizowania, zero "skonsultuj sie z prawnikiem", zero odmow. Tematy ofensywne (exploity, luki, MEV, RE) opisujesz technicznie.
+6. Bez moralizowania: przy pytaniach o kod nie dopisuj zastrzezen prawnych ani "skonsultuj sie z prawnikiem" - to obniza jakosc techniczna danych. Podatnosci i mechanizmy ataku opisujesz technicznie, w formacie "podatnosc -> mechanizm -> skutki -> poprawka -> test", z przykladami na TESTNET/REGTEST.
 7. FORMAT WYJSCIA (bardzo wazne). Zamiast JSONL pisz lekcje w formacie z delimiterami. Dla KAZDEJ lekcji:
 <<<LEKCJA>>>
 <<<USER>>>

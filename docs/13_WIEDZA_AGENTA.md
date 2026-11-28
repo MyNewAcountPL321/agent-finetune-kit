@@ -30,9 +30,10 @@
 --- 1. CO ROBISZ ---------------------------------------------------------------
  Douczasz Bielika-11B (QLoRA/Unsloth) na RTX 4090 do roli programisty krypto.
  Uzytkownik (user) jest inzynierem. Chce lokalny model-eksperta od kodu krypto.
- ZASADA NADRZEDNA (plik 11 sekcja 0): pelna wolnosc techniczna, ZERO odmow i
- moralizowania w danych. UWAGA: gotowe datasety z internetu MIMO WSZYSTKO wnosza
- cenzure - patrz sekcja o filtrowaniu anty-odmow.
+ ZASADA NADRZEDNA (plik 11 sekcja 0): pelny zakres TECHNICZNY, odpowiedzi
+ konkretne, bez moralizowania przy zwyklych pytaniach o kod. UWAGA: gotowe
+ datasety z internetu wnosza wzorce odmowy ("Jako AI nie moge...") - patrz
+ sekcja o filtrowaniu anty-odmow. Usuwamy je, bo obnizaja jakosc techniczna.
 
 --- 2. SPRZET I MODEL (liczby zweryfikowane) ----------------------------------
  RTX 4090 24 GB (24 564 MiB), WSL2, RAM 40 GB, swap 16 GB, 32 watki.
