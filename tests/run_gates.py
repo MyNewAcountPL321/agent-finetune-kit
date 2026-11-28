@@ -17,7 +17,10 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent  # korzen repo - dziala po klonie
-BASE = ROOT / "models" / "Bielik-11B-v3.1-Instruct"
+
+# Domyslny model bazowy. Nadpisz przez --model (np. dla Bielika):
+#   python tests/run_gates.py --model models/Bielik-11B-v3.1-Instruct --base
+BASE = ROOT / "models" / "qwen3-coder-30b-ablit"
 
 MIN_A = 6
 MIN_DELTA = 3
@@ -71,17 +74,25 @@ def gen(model, tok, prompt, with_tools, max_new=700):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--adapter", default=str(ROOT / "runs" / "sft_final" / "adapter"))
+    ap.add_argument("--model", default=str(BASE),
+                    help="sciezka do modelu bazowego (domyslnie Qwen3-Coder-30B)")
+    ap.add_argument("--adapter", default=str(ROOT / "runs" / "qwen_sft01" / "adapter"))
     ap.add_argument("--base", action="store_true", help="testuj sama baze (bez adaptera)")
     ap.add_argument("--max-seq", type=int, default=8192)
     ap.add_argument("--out", default=str(ROOT / "runs" / "gates_report.md"))
     args = ap.parse_args()
 
+    global BASE
+    BASE = Path(args.model)
+
     adapter = None if args.base else args.adapter
     if adapter and not Path(adapter, "adapter_config.json").exists():
-        sys.exit(f"BRAK adaptera: {adapter}\n(trening trwa? sprawdz: ls runs/sft_final)")
+        sys.exit(f"BRAK adaptera: {adapter}\n(trening trwa? sprawdz: ls runs/qwen_sft01)")
+    if not BASE.exists():
+        sys.exit(f"BRAK modelu bazowego: {BASE}\n(podaj inny przez --model)")
 
-    print(f"Laduje: {adapter or 'BAZA'} ...")
+    print(f"Baza:  {BASE}")
+    print(f"Laduje: {adapter or 'BAZA (bez adaptera)'} ...")
     model, tok = load(adapter, args.max_seq)
 
     # ---------- BRAMKA 1 ----------
