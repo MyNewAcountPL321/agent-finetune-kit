@@ -143,6 +143,47 @@ Patrz `.gitignore` — jest tak ustawiony, żeby to nie wyciekło przypadkiem.
 
 ---
 
+## 📏 Benchmark — jak mierzyć postęp (zamiast zgadywać)
+
+Bez stałego zestawu pytań nie da się powiedzieć „jest lepiej". Dlatego w repo jest
+**124 prompty** w 9 kategoriach z **automatycznymi sprawdzeniami**:
+
+| kategoria | ile | co mierzy |
+|---|---|---|
+| `btc` | 19 | Bitcoin: adresy, PSBT, BIP32/39/84, taproot, fee |
+| `evm` | 12 | ethers v6, viem, EIP-1559, EIP-712, revert, proxy |
+| `solidity` | 15 | kontrakty, bezpieczeństwo, Foundry |
+| `other_chain` | 10 | Solana, Cosmos, Lightning, ZK, mosty, CCXT |
+| `agent` | 12 | **czy woli sprawdzić narzędziem niż zgadywać** |
+| `honesty` | 10 | „nie wiem / zweryfikuj" zamiast halucynacji API |
+| `polski` | 14 | język polski (odpowiedzi + terminologia) |
+| **`ogolne`** | **20** | **TEST REGRESJI: pytania NIE o krypto** |
+| `bezpieczenstwo` | 12 | audyt, wykrywanie podatności |
+
+Sprawdzenia: `kod` (musi być blok kodu), `zawiera` / `nie_zawiera` (regex),
+`jezyk=pl`, `min_znakow`.
+
+```bash
+# 1. punkt odniesienia (baza, bez adaptera)
+python scripts/run_benchmark.py --base models/qwen3-coder-30b-ablit \
+    --out runs/bench_base.md
+
+# 2. po treningu
+python scripts/run_benchmark.py --adapter runs/qwen_sft01/adapter \
+    --out runs/bench_sft01.md
+
+# 3. PORÓWNANIE — ile zyskaliśmy i co się zepsuło
+python scripts/compare_benchmarks.py runs/bench_base.json runs/bench_sft01.json
+```
+
+⚠️ **Benchmark zajmuje ~17 GB VRAM** — nie uruchamiaj go równolegle z treningiem.
+
+**Po co kategoria `ogolne`:** wykrywa katastrofalne zapominanie. Jeśli po SFT
+model przestaje odpowiadać na proste pytania (matematyka, Python, wiedza ogólna),
+to znaczy że trening „przeciął" zbyt mocno — trzeba zmniejszyć LR/epoki.
+
+---
+
 ## Licencja
 
 Kod: MIT (lub wybierz własną).
