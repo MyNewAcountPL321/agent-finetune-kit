@@ -55,24 +55,46 @@ Dodatkowo: `review_cline_models.py` (audyt jakości per model), `analyze_thinkin
 | Zawartość | Status | Dlaczego |
 |---|---|---|
 | `data/bielik_sample.jsonl` (500 lekcji) | ✅ **jest** | próbka wiedzy domenowej (krypto-kod) — pokazuje format |
-| `examples/` | ✅ **jest** | przykładowe lekcje i zadania |
+| `examples/` | ✅ **jest** | 713 lekcji (Opus + DeepSeek) + kontrast zła/dobra lekcja |
 | `templates/` | ✅ **jest** | szablon czatu, schematy narzędzi, prompt Cline |
-| pełny zbiór domenowy (10 722 lekcje) | ❌ **nie ma** | 73 MB — trzymaj na HuggingFace i podlinkuj |
+| **źródła danych (4 × HF + 3 korpusy)** | ✅ **podlinkowane** | pełna lista z linkami: [`DATA_SOURCES.md`](DATA_SOURCES.md) |
+| pełny zbiór domenowy (10 722 lekcje) | ❌ **nie jest publikowany** | patrz niżej — nie da się go opublikować bez wycieku |
 | **sesje agenta z Cline** | ❌ **NIE MA I NIE BĘDZIE** | zawierają prywatny kod, ścieżki i nazwy projektów |
 
 > ⚠️ **Sesje agenta są najcenniejszą częścią metody, ale też najbardziej prywatną.**
 > Ten kit daje **narzędzia**, żebyś zrobił z własnych sesji to samo u siebie —
 > dane zostają u Ciebie. Nie publikuj cudzych/prywatnych sesji.
 
-### Jak dodać pełny zbiór domenowy
+### Dlaczego nie ma tu pełnego zbioru (i jak go odtworzyć)
+
+Zbioru **celowo nie publikujemy** — nie dlatego, że brakuje czasu, ale dlatego,
+że jego części nie wolno opublikować:
+
+| część zbioru | czemu nie publikujemy |
+|---|---|
+| 3 982 lekcje z sesji Cline | prywatny kod, ścieżki, nazwy projektów |
+| ~20 lekcji pisanych ręcznie | to samo |
+| ~235 lekcji z czytania repo GitHub | da się odtworzyć z linku i commita |
+
+**Resztę odtworzysz w całości** — źródła są publiczne i podlinkowane:
 
 ```bash
-# 1. wrzuć na HuggingFace (dataset)
-huggingface-cli upload <twoj-user>/<nazwa-datasetu> data/train_split.jsonl
+# 1. pobierz źródła (4 datasety HF + korpusy językowe)
+bash scripts/pobierz_datasety.sh      # ~80 GB
+bash scripts/pobierz_teoria_hf.sh     # ~47 GB
 
-# 2. w README podaj link i policz skład
-# 3. albo zostaw lokalnie — skrypty i tak czytają z dysku
+# 2. zbuduj zbiór bez części prywatnej
+python scripts/build_qwen_dataset.py \
+    --bielik dataset_wartosciowy/train_split.jsonl \
+    --polish-fraction 0.20 --stats
+# -> ~13 650 lekcji zamiast 17 634; reszta pipeline'u identyczna
 ```
+
+Szczegóły, licencje i skład procentowy: [`DATA_SOURCES.md`](DATA_SOURCES.md).
+
+> Jeśli prowadzisz własny zbiór i chcesz go udostępnić — wrzuć go na
+> HuggingFace i podlinkuj tutaj. Ten kit **nie wymaga** publikowania danych:
+> skrypty czytają z dysku, więc możesz zostawić wszystko u siebie.
 
 ---
 
