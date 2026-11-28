@@ -10,8 +10,9 @@
 #   tail -F /tmp/qwen_full.log | tr '\r' '\n' | grep --line-buffered -E '[0-9]+/2206 \[|loss|Error|Traceback'
 set -uo pipefail
 
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"   # korzen repo - dziala po klonie
 LOG="${1:-/tmp/qwen_full.log}"
-OUT="${2:-/opt/agent-finetune/runs/qwen_sft01}"
+OUT="${2:-$ROOT/runs/qwen_sft01}"
 
 if [ ! -f "$LOG" ]; then echo "brak logu: $LOG"; exit 1; fi
 
@@ -51,5 +52,5 @@ fi
 printf " adapter:   %s\n" "$([ -f "$OUT/adapter/adapter_model.safetensors" ] && echo GOTOWY || echo 'w toku')"
 echo "=============================================="
 echo " wznowienie po awarii:"
-echo "   cd /opt/agent-finetune && RESUME=1 RANK=16 MAXSEQ=8192 EPOCHS=2 ./scripts/train_qwen.sh"
+echo "   cd \"$ROOT\" && RESUME=1 RANK=16 MAXSEQ=8192 EPOCHS=2 ./scripts/train_qwen.sh"
 echo "=============================================="
