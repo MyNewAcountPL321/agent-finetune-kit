@@ -34,6 +34,11 @@ Solidity przez `forge fmt`) w katalogu tymczasowym.
 
 ## Higiena danych
 
+**Źródła danych:** pełna lista z linkami i licencjami znajduje się w
+[`DATA_SOURCES.md`](DATA_SOURCES.md). Przed użyciem komercyjnym sprawdź licencję
+każdego zbioru — część to pochodne Alpaca/Dolly i zbiorów akademickich, gdzie
+warunki mogą być dodatkowe.
+
 - Do danych treningowych **nie wolno** włączać prawdziwych kluczy prywatnych,
   mnemoniców, haseł ani danych osobowych osób trzecich.
 - Jeśli publikujesz swoje dane, **zanonimizuj** ścieżki, nazwy projektów, adresy
