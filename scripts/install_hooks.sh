@@ -28,7 +28,16 @@ cat > "$HOOK" <<'EOF'
 # Auto-instalowany przez scripts/install_hooks.sh
 # Blokuje commit, jesli w plikach do commita sa prywatne dane (sciezki, IP, tokeny).
 ROOT="$(git rev-parse --show-toplevel)"
-exec bash "$ROOT/scripts/check_no_leaks.sh" --staged
+PY="$(command -v python3 || command -v python || echo python)"
+RC=0
+bash "$ROOT/scripts/check_no_leaks.sh" --staged || RC=1
+"$PY" "$ROOT/scripts/sanitize_lessons.py" --check >/dev/null 2>&1 || {
+  echo "UWAGA: przyklady lekcji zawieraja kontekst produkcyjny:"
+  "$PY" "$ROOT/scripts/sanitize_lessons.py" --check 2>&1 | head -10
+  echo "  popraw: python scripts/sanitize_lessons.py"
+  RC=1
+}
+exit $RC
 EOF
 
 chmod +x "$HOOK"

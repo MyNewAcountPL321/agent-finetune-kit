@@ -42,6 +42,12 @@ jobs:
       - name: requirements.txt w pelni przypiety
         run: python scripts/check_pinned_requirements.py
 
+      - name: Przyklady lekcji bez kontekstu produkcyjnego
+        run: python scripts/sanitize_lessons.py --check
+
+      - name: Skaner wyciekow (sciezki, IP, tokeny)
+        run: bash scripts/check_no_leaks.sh
+
       - name: Benchmark - integralnosc zbioru zadan
         run: |
           python - <<'PY'

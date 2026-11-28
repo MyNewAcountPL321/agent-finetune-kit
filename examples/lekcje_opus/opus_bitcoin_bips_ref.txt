@@ -366,7 +366,7 @@ Oba oficjalne pliki wektorow przechodza w calosci. Falszywy "lisc" to druga polo
 
 <<<LEKCJA>>>
 <<<USER>>>
-2-of-2 MuSig2 na taproot (key path) - mamy dwa serwisy podpisujace w pythonie na podstawie reference.py z bip-0327. problem: serwis A i B licza INNY klucz zbiorczy, a jak juz wymusilismy ten sam, to finalny podpis nie przechodzi weryfikacji na adresie p2tr. kazdy robi:
+2-of-2 MuSig2 na taproot (key path) - dwie strony podpisujace w Pythonie, na podstawie `reference.py` z BIP-327. Problem: strona A i B licza INNY klucz zbiorczy, a jak juz wymusilismy ten sam, to finalny podpis nie przechodzi weryfikacji na adresie p2tr. kazdy robi:
 
 ```python
 ctx = musig.key_agg([my_pk, other_pk])
@@ -481,7 +481,7 @@ final sig verifies against Q: True
 
 <<<LEKCJA>>>
 <<<USER>>>
-code review: w naszym serwisie MuSig2 (oparty o reference.py z bip-0327) jak koordynator nie odpowie w 30s, robimy retry podpisu. zeby nie robic nowej rundy nonce'ow (latencja), zapisujemy secnonce w redis jako bytes i przy retry robimy `musig.sign(bytearray(stored), sk, new_ctx)`. dziala, testy zielone. ktos w PR napisal ze to "katastrofa" - przesada?
+code review: system 2-of-2 MuSig2 (na bazie `reference.py` z BIP-327). Zalozenie: gdy koordynator nie odpowie w zalozonym czasie, strona robi retry podpisu. Zeby nie powtarzac rundy nonce'ow (latencja), secnonce jest utrwalany w magazynie klucz-wartosc jako bajty, a przy retry wywolywane jest `musig.sign(bytearray(stored), sk, new_ctx)`. Testy przechodza. Recenzent twierdzi, ze to "katastrofa" - przesada?
 <<<ASSISTANT>>>
 ## Zrozumienie
 To nie jest przesada. Ten kod pozwala koordynatorowi (albo komukolwiek, kto potrafi wywolac retry) **odzyskac klucz prywatny serwisu** z trzech podpisow czesciowych.

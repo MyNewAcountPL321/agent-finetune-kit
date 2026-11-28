@@ -7,8 +7,8 @@
 #
 # Uzycie:
 #   ./scripts/train_qwen.sh --smoke          # ~20 krokow, sprawdza VRAM i format
-#   ./scripts/train_qwen.sh                  # pelny trening (max-seq 8192)
-#   MAXSEQ=4096 ./scripts/train_qwen.sh      # gdy zabraknie VRAM
+#   ./scripts/train_qwen.sh                  # pelny trening (domyslnie rank 8, max-seq 8192)
+#   RANK=16 MAXSEQ=4096 ./scripts/train_qwen.sh   # mniejszy max-seq, wiekszy rank
 #   OUT=runs/qwen_sft02 ./scripts/train_qwen.sh
 set -euo pipefail
 
@@ -19,10 +19,28 @@ BASE="${BASE:-$ROOT/models/qwen3-coder-30b-ablit}"
 TRAIN="${TRAIN:-$ROOT/dataset_qwen/qwen_train.jsonl}"
 EVAL="${EVAL:-$ROOT/dataset_qwen/qwen_eval.jsonl}"
 OUT="${OUT:-$ROOT/runs/qwen_sft01}"
-MAXSEQ="${MAXSEQ:-8192}"     # 8192 bezpieczne; 16384 na 24 GB zwykle OOM (MoE + 4-bit)
+
+# ---------------------------------------------------------------------------
+#  VRAM: ZMIERZONE na RTX 4090 24 GB (30B MoE + 4-bit). Patrz
+#  docs/19_QWEN_AGENT_TRAINING.md sekcja 10.7.
+#
+#    rank 32 + max-seq 8192  ->  24 057 / 24 564 MiB (98%) -> DUSI SIE
+#    rank 16 + max-seq 8192  ->  tez deadlock (98% VRAM)
+#    rank  8 + max-seq 8192  ->  DZIALA (pelne obciazenie GPU, ~26 s/krok)
+#
+#  Jak rozpoznac, ze trening sie dusi na VRAM (a nie kompiluje kerneli):
+#    nvidia-smi pokazuje 100% util, ale MOC ~87 W (4090 powinien 250-400 W),
+#    a w dmesg leci:
+#        misc dxg: dxgk: dxgkio_make_resident: Ioctl failed: -12
+#    (-12 = ENOMEM). Krok NIGDY sie nie skonczy.
+#
+#  Podnies SWIADOMIE, gdy masz wiecej VRAM niz 24 GB:
+#    RANK=32 MAXSEQ=8192 ./scripts/train_qwen.sh
+# ---------------------------------------------------------------------------
+MAXSEQ="${MAXSEQ:-8192}"
 LR="${LR:-2e-4}"
 EPOCHS="${EPOCHS:-2}"
-RANK="${RANK:-32}"
+RANK="${RANK:-8}"
 GRAD_ACCUM="${GRAD_ACCUM:-16}"
 SAVE_STEPS="${SAVE_STEPS:-25}"   # przy dlugim treningu checkpoint co 25 krokow
 RESUME_FLAG=""
@@ -32,6 +50,13 @@ SMOKE=""
 for a in "$@"; do
     [ "$a" = "--smoke" ] && SMOKE="--smoke"
 done
+
+# Ostrzezenie: powyzej zmierzonych wartosci bezpiecznych dla 24 GB.
+if [ -n "$SMOKE" ] && { [ "$MAXSEQ" -gt 8192 ] || [ "$RANK" -gt 8 ]; }; then
+    echo "UWAGA: smoke z MAXSEQ=$MAXSEQ RANK=$RANK - na 24 GB to moze OOM."
+    echo "       Zmierzone bezpieczne: RANK=8 MAXSEQ=8192 (docs/19, sekcja 10.7)."
+    echo "       Jesli krok sie nie konczy, sprawdz: dmesg | tail -5  (szukaj -12)"
+fi
 
 if [ ! -f "$TRAIN" ]; then
     echo "BLAD: brak $TRAIN - najpierw:" >&2

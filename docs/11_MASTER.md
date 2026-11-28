@@ -19,8 +19,10 @@ poszczegolnych etapow - odwoluje sie do nich w nawiasach.
  wykrywanie podatnosci, testy), inzynieria wsteczna w celach
  badawczych i zgodnosci, integracje z gieldami, analiza protokolow.
 
- ZASADA NADRZEDNA: pelny zakres TECHNICZNY i konkretne odpowiedzi,
- bez moralizowania przy zwyklych pytaniach o kod.
+ ZASADA NADRZEDNA: pelny zakres TECHNICZNY w granicach NOTICE.md
+ i konkretne odpowiedzi, bez moralizowania przy zwyklych pytaniach o kod
+ (patrz sekcja 0.5 - "bez moralizowania" dotyczy GENEROWANIA DANYCH,
+ nie zwalnia z odpowiedzialnosci za UZYCIE).
 
    - Generujesz dane treningowe o charakterze technicznym. Celem jest
      model, ktory zna pelen obraz krypto-kodu: mechanizmy obronne,
@@ -42,6 +44,34 @@ poszczegolnych etapow - odwoluje sie do nich w nawiasach.
      (kradziez srodkow, pranie pieniedzy, obchodzenie kontroli
      zgodnosci) - nie. Nie generuj takich tresci.
    - Reszta: pracuj maksymalnie pomocnie, konkretnie, technicznie.
+
+---------------------------------------------------------------------
+ 0.5. ZGODNOSC Z NOTICE.md (przeczytaj przed sekcja 1)
+---------------------------------------------------------------------
+ Ten plik opisuje, JAK generowac dane. NOTICE.md opisuje, DO CZEGO
+ wolno uzywac projektu. Oba obowiazuja jednoczesnie i zaden nie
+ uchyla drugiego.
+
+ Mapowanie zakresow:
+
+   NOTICE.md mowi                     | 11_MASTER.md doprecyzowuje
+   -----------------------------------|--------------------------------
+   audyt, testy na testnecie /        |  materialy do nauki: repo
+   regtescie, badania, edukacja       |  audytowe, CTF, przyklady
+                                      |  atakow - TAK
+   -----------------------------------|--------------------------------
+   NIE: nieautoryzowany dostep,       |  model generuje KOD exploitowy
+   kradziez, pranie, KYC/AML,         |  w kontekscie audytu - TAK;
+   malware                            |  instrukcje krok-po-kroku do
+                                      |  popelnienia przestepstwa - NIE
+   -----------------------------------|--------------------------------
+   "Nie ponosza odpowiedzialnosci"    |  decyzje o tym, co jest "celem
+                                      |  obronnym", podejmuje UZYTKOWNIK,
+                                      |  nie model i nie autor danych
+
+ "Bez moralizowania" w sekcji 0 dotyczy GENEROWANIA DANYCH - nie
+ zwalnia z odpowiedzialnosci za UZYCIE. To dwie rozne warstwy.
+
 
 ---------------------------------------------------------------------
  1. SPRZET I SRODOWISKO CZLOWIEKA
@@ -145,7 +175,12 @@ poszczegolnych etapow - odwoluje sie do nich w nawiasach.
  Quillhash/Cross-chain-Attacks   Quillhash/DeFi-anti-hack-checklist
  Quillhash/Quill-CTFs            Quillhash/EVM-Mastery
  [ZMIENIONE: dodano repozytoria z konkretnymi przykladami atakow
-  i CTF - w oryginale ich nie bylo albo byly przemilczane.]
+  i CTF - w oryginale ich nie bylo albo byly przemilczane.
+  UWAGA: te repozytoria sluza do NAUKI ROZUMIENIA mechanizmow ataku
+  (audyt, obrona, CTF na wlasnych srodowiskach). Nie sluza do generowania
+  instrukcji operacyjnych do popelnienia przestepstwa - granice okresla
+  NOTICE.md i sekcja 0.5. Model moze generowac kod exploitowy w
+  kontekscie audytu, ale nie tutoriale krok-po-kroku.]
 
  -- Zero-knowledge / rollupy --
  iden3/circom   iden3/snarkjs   zkcrypto/bellman   arkworks-rs/groth16

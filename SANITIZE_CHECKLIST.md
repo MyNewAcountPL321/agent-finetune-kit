@@ -136,3 +136,90 @@ flaguje `/home/user/ai/venv` ani `127.0.0.1`/`192.0.2.1`/`203.0.113.x`
 > historii — można je pobrać, znając SHA. Jeśli wyciekły prawdziwe sekrety:
 > **usuń repo i utwórz na nowo**. Unieważnienie tokenu/klucza jest ważniejsze
 > niż czyszczenie historii.
+
+---
+
+## 9. Przykłady lekcji — najczęstszy wektor wycieku
+
+Skaner z pkt 8 łapie **ścieżki, IP i tokeny**. Nie złapie tego, co wycieka
+najczęściej: **kontekstu biznesowego** w lekcjach pisanych „z życia".
+
+### 9.1 Co konkretnie wycieka z lekcji
+
+| wzorzec | przykład | co ujawnia |
+|---|---|---|
+| „nasz serwis", „nasza aplikacja", „u nas" | „w naszym serwisie MuSig2… koordynator nie odpowiada w 30s" | **istnienie i architektura wewnętrznego serwisu** |
+| nazwy technologii specyficzne dla stacku | „zapisujemy secnonce w redis" | stack (Redis), decyzja architektoniczna |
+| nazwy wewnętrznych komponentów | „koordynator", „relayer", „worker", „bundler" | topologia systemu |
+| parametry produkcyjne | „30 s", „retry podpisu", „limit 2" | konfiguracja operacyjna |
+| procesy wewnętrzne | „w PR napisał", „na code review" | sposób pracy zespołu |
+| **nazwy wewnętrznych narzędzi i ścieżek** | `.agents/skills/<nazwa-skilla>/scripts/cli.mjs`, komenda `token-rank` | struktura repo, nazwy wewnętrznych skilli |
+| **kombinacja powyższych** | „nasz koordynator MuSig2 zapisuje secnonce w redis i robi retry po 30s" | **pełny obraz architektury** |
+
+### 9.2 Checklista przed publikacją lekcji
+
+- [ ] Przeczytaj lekcję **jak obcy człowiek**: da się z niej odtworzyć fragment Twojej architektury?
+- [ ] Zamień „nasz serwis" / „nasza aplikacja" / „u nas" na formę bezosobową („system z koordynatorem", „strona podpisująca").
+- [ ] Zamień **nazwy technologii**, jeśli nie są istotne: „redis" → „magazyn klucz-wartość", „postgres" → „baza SQL", „kubernetes" → „orkiestrator".
+- [ ] Zamień **parametry produkcyjne** na neutralne: „30 s" → „założony timeout", „limit 2 retry" → „limit retry".
+- [ ] Usuń **nazwy wewnętrznych komponentów**, jeśli nie są potrzebne: „koordynator" → „strona A", „relayer" → „strona B".
+- [ ] Zamień **nazwy własnych skilli/narzędzi** na `<skill>` — zostaje sens lekcji, znika struktura projektu.
+- [ ] Lekcję o **incydencie produkcyjnym** napisz jako **scenariusz hipotetyczny**, nie raport.
+
+### 9.3 Szczególny przypadek: lekcje o incydentach bezpieczeństwa
+
+Lekcje o reuse nonce MuSig2, błędach produkcyjnych, incydentach — są
+**najcenniejsze dydaktycznie i najbardziej ryzykowne**.
+
+> **Zasada: pisz jako hipotezę, nie jako raport z incydentu.**
+
+Zamiast:
+```
+W naszym serwisie koordynator nie odpowiadał w 30 s, robiliśmy retry
+podpisu i zapisywaliśmy secnonce w redis — to był błąd.
+```
+
+Napisz:
+```
+System 2-of-2 MuSig2. Założenie: gdy koordynator nie odpowie w założonym
+czasie, strona robi retry podpisu. Naturalną pokusą jest utrwalenie
+secnonce i ponowne podpisanie tym samym nonce. To jest katastrofa: …
+```
+
+Ta sama wiedza, zero wycieku — i lekcja jest **lepsza**, bo uczy wzorca,
+a nie konkretnego przypadku.
+
+### 9.4 Automat: `sanitize_lessons.py`
+
+Zamiast poprawiać ręcznie — skrypt z jawnymi parami before/after:
+
+```bash
+python scripts/sanitize_lessons.py --dry-run   # pokaż co by zmienił
+python scripts/sanitize_lessons.py             # zastosuj
+python scripts/sanitize_lessons.py --check     # sprawdź znane przypadki (exit 1)
+python scripts/sanitize_lessons.py --scan      # skanuj WSZYSTKIE pliki examples/
+```
+
+Po zamianach waliduje, czy każdy `.jsonl` nadal się parsuje.
+
+`--scan` dzieli trafienia na **mocne** (blokują) i **słabe** (ostrzeżenie).
+Dzięki temu „w produkcji = katastrofa bezpieczeństwa" (prawdziwe ostrzeżenie
+w lekcji) nie jest traktowane jak wyciek.
+
+> **Uwaga techniczna:** nie używaj `sed` na plikach `.jsonl` — w JSON-ie
+> cudzysłowy są escapowane (`\"katastrofa\"`), więc dopasowanie surowego
+> tekstu zawodzi. Skrypt parsuje JSON i podmienia w `messages[].content`.
+
+### 9.5 Grep przed `git add examples/`
+
+```bash
+grep -rniE 'nasz(ej|ego|ym|a|ą|ych)?\s+(serwis|aplikacj|system|zesp|firm|projekt)' examples/
+grep -rniE '\b(redis|postgres|mysql|mongodb|kubernetes|kafka|rabbitmq|etcd|vault)\b' examples/
+grep -rniE '\b(retry|timeout|limit|threshold)\b.*\b[0-9]+\s*(s|ms|min|raz|razy|%)\b' examples/
+grep -rniE 'u nas\b|w produkcji|nasz (koordynator|relayer|worker)' examples/
+grep -rniE '\.agents/skills/[a-z-]+' examples/     # nazwy wewnetrznych skilli
+```
+
+Każde trafienie: albo zamień na neutralne, albo świadomie zostaw i dopisz
+wyjątek w `leak_patterns.txt` z komentarzem, dlaczego to nie jest wyciek.
+
