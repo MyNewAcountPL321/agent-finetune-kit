@@ -108,8 +108,12 @@ docs/        przewodniki krok po kroku (00-19)
 scripts/     cały pipeline (Python + bash)
 templates/   szablon czatu, schematy narzędzi, prompt systemowy Cline, Modelfile
 examples/    przykładowe lekcje (format)
-tests/       zadania A/B i bramki jakości agenta
+  PRZYKLAD_ZLEJ_I_DOBREJ.md   kontrast: jak NIE i jak TAK robić dane
+  lekcje_opus/                218 lekcji Claude Opus (format sesji Cline)
+  lekcje_deepseek/            495 lekcji DeepSeek + 80 z publicznych HF
+tests/       testy pytest (122) + zadania A/B i bramki jakości agenta
 benchmark/   138 promptów (10 kategorii) + sprawdzenia automatyczne
+.github/     CI: testy, składnia, strażnik przypiętych wersji
 ```
 
 ---
@@ -291,6 +295,24 @@ Jeśli zaczynasz tworzyć własne dane, przeczytaj najpierw
 **[`examples/PRZYKLAD_ZLEJ_I_DOBREJ.md`](examples/PRZYKLAD_ZLEJ_I_DOBREJ.md)** —
 pokazuje ten sam problem w dwóch wersjach i wyjaśnia, czego model uczy się
 z każdej z nich. To najszybsza droga do zrozumienia, o co chodzi w danych SFT.
+
+### Gotowe lekcje do wzorowania się
+
+W `examples/` są **prawdziwe lekcje** z tego projektu — możesz je przejrzeć,
+porównać z własnymi i użyć jako wzorca:
+
+| katalog | co zawiera | lekcji |
+|---|---|---|
+| [`examples/lekcje_opus/`](examples/lekcje_opus/) | lekcje Claude Opus w formacie **sesji agenta Cline** (z prawdziwymi wywołaniami narzędzi) + warianty plan/native/canonical + schematy narzędzi | 218 |
+| [`examples/lekcje_deepseek/`](examples/lekcje_deepseek/) | „paczki" od **DeepSeek v4.1 Flash** z prawdziwych dokumentacji bibliotek (commit w metadanych) | 495 + 80 |
+
+Każdy katalog ma własny `README.md` z opisem formatu, struktury pól `meta`
+i informacją, **jak lekcje powstały** (który nauczyciel, z jakiego pliku).
+
+**Najbardziej pouczające:** `examples/lekcje_opus/*_native.jsonl` — pełne sesje
+`user → assistant → tool → assistant → …` z prawdziwymi wynikami narzędzi
+(`"verified": "outputs recorded live"`). To jest różnica między danymi, które
+uczą agenta **pracy**, a danymi, które uczą go **udawania pracy**.
 
 ---
 

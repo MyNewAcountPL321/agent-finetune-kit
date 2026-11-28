@@ -1,0 +1,774 @@
+<<<LEKCJA>>>
+<<<USER>>>
+mam bramke wyplat USDC (6 decimals) na viem, user wpisuje kwote w input. support zglasza ze czasem wyplacamy 1 jednostke mniej (np 8.2 USDC -> 8.199999) a raz poszedl blad `1e-7 is not a valid decimal number`. kod:
+
+```ts
+const decimals = 6
+const raw = BigInt(Math.floor(Number(input) * 10 ** decimals))
+// gdzie indziej, dla ETH:
+const wei = parseEther(String(amountEth)) // amountEth: number z API
+// i wyswietlanie salda:
+const balanceNum = Number(formatUnits(balance, 18))
+```
+<<<ASSISTANT>>>
+## Zrozumienie
+Wszystkie trzy objawy maja jedna przyczyne: kwota przechodzi przez `number` (IEEE-754 double), zanim trafi do `bigint`.
+
+1. **`Math.floor(Number('8.2') * 1e6)` daje `8199999`.** `8.2` nie ma dokladnej reprezentacji binarnej. `8.2 * 1e6` w JS to `8199999.999999999`, a `floor` ucina do `8199999`. To samo dzieje sie z `1.005` (`1004999`). Dla 18 decimals jest jeszcze gorzej: `BigInt(Math.floor(1.1 * 1e18))` daje `1100000000000000128n`, bo double ma tylko ~15-17 cyfr znaczacych.
+2. **`parseEther(String(1e-7))` rzuca wyjatek.** `String(1e-7)` to `"1e-7"`, a parser viem przyjmuje tylko zapis dziesietny. W `Value.from` jest regex `/^-?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)$/` i wszystko inne konczy sie `InvalidDecimalNumberError`. JS przechodzi na notacje wykladnicza dla `|x| < 1e-6` i `>= 1e21`, wiec blad pojawia sie tylko dla malych lub ogromnych kwot.
+3. **`Number(formatUnits(balance, 18))` gubi cyfry.** `formatUnits(123456789012345678901n, 18)` daje dokladny string `'123.456789012345678901'`, ale `Number(...)` to `123.45678901234568`. Wyswietlanie tego jest jeszcze ok. Gorzej, jesli ta liczba wraca potem do `parseUnits` jako "max", bo wtedy wyplacasz wiecej lub mniej niz saldo.
+
+## Plan
+1. Kwota od usera zostaje STRINGIEM od inputu az do `parseUnits(str, decimals)`. Zero `Number()` po drodze.
+2. Normalizacja i walidacja stringa przed parsowaniem: trim, przecinek na kropke, limit miejsc po przecinku.
+3. **Swiadomie obsluzyc zaokraglanie viem.** `parseUnits` NIE obcina, tylko zaokragla half-away-from-zero: `'1.0000005'` przy 6 decimals daje `1000001n`. Przy wyplacie wolimy odrzucic nadmiarowe cyfry, a nie po cichu zaokraglic w gore.
+4. Saldo trzymac i porownywac jako `bigint`; `formatUnits` tylko do wyswietlania.
+5. Kwoty z API jako `number`: zamieniac przez `toFixed` z jawna precyzja (albo zmienic API na stringi).
+
+**Dlaczego tak, a nie inaczej:**
+- **Odrzucanie zamiast obcinania.** Mozna by obciac nadmiarowe cyfry stringowo (`'1.0000005'` -> `'1.000000'`). Ale user, ktory wpisal 7 cyfr po przecinku, ma blad w danych, a my nie wiemy, czego chcial. Kwota pieniezna z UI powinna byc odrzucona z czytelnym komunikatem. Ciche obcinanie daje reklamacje, a ciche zaokraglanie w gore daje wyplate wieksza niz saldo.
+- **Wlasny regex przed `parseUnits`.** Regex viem jest celowo liberalny (`'.5'` przechodzi, liczby ujemne tez) i nie zna limitu decimals. Walidacja domenowa ("kwota > 0, max N miejsc") nalezy do aplikacji.
+- **`toFixed(decimals)` dla `number` z API.** `toFixed` zawsze zwraca zapis dziesietny (do 1e21), wiec znika problem notacji `e`. Nadal zaokragla wartosc binarna, dlatego to tylko latka; docelowo kwoty w API powinny byc stringami lub bigintami.
+
+## Rozwiazanie
+```ts
+// amounts.ts  -  viem ^2.58
+import { parseUnits, formatUnits, parseEther } from 'viem'
+
+export class AmountError extends Error {}
+
+/** String z inputu -> bigint w najmniejszej jednostce. Bez zaokraglania. */
+export function parseUserAmount(input: string, decimals: number): bigint {
+  const s = input.trim().replace(',', '.')
+  if (!/^\d+(\.\d+)?$/.test(s)) throw new AmountError(`niepoprawna kwota: "${input}"`)
+  const frac = s.split('.')[1] ?? ''
+  if (frac.length > decimals) {
+    throw new AmountError(`maksymalnie ${decimals} miejsc po przecinku (podano ${frac.length})`)
+  }
+  const value = parseUnits(s, decimals) // tu juz nie ma czego zaokraglac
+  if (value <= 0n) throw new AmountError('kwota musi byc > 0')
+  return value
+}
+
+/** number z zewnetrznego API -> bigint. Tylko jako przejsciowa latka. */
+export function parseApiNumber(n: number, decimals: number): bigint {
+  if (!Number.isFinite(n)) throw new AmountError('kwota nie jest skonczona')
+  return parseUnits(n.toFixed(decimals), decimals) // toFixed: nigdy "1e-7"
+}
+
+export function assertCanWithdraw(amount: bigint, balance: bigint) {
+  if (amount > balance) throw new AmountError('kwota przekracza saldo') // bigint vs bigint
+}
+
+/** Tylko do UI. Nie parsuj wyniku z powrotem przez Number(). */
+export const display = (v: bigint, decimals: number) => formatUnits(v, decimals)
+```
+
+```ts
+// amounts.test.ts  -  npx tsx amounts.test.ts
+import assert from 'node:assert/strict'
+import { parseUnits, formatUnits, parseEther, parseGwei } from 'viem'
+import { parseUserAmount, parseApiNumber, AmountError } from './amounts.ts'
+
+// 1) Twoj bug: float -> floor
+assert.equal(BigInt(Math.floor(Number('8.2') * 1e6)), 8199999n)
+assert.equal(parseUserAmount('8.2', 6), 8200000n)
+assert.equal(BigInt(Math.floor(1.005 * 1e6)), 1004999n)
+assert.equal(parseUserAmount('1,005', 6), 1005000n)
+
+// 2) notacja wykladnicza
+assert.throws(() => parseEther(String(1e-7)), /not a valid decimal number/)
+assert.equal(parseApiNumber(1e-7, 18), 100000000000n)
+
+// 3) zaokraglanie parseUnits (half away from zero) - dlatego walidujemy dlugosc
+assert.equal(parseUnits('1.0000005', 6), 1000001n)
+assert.equal(parseUnits('1.0000004', 6), 1000000n)
+assert.equal(parseUnits('0.0000005', 6), 1n)    // 0.5 jednostki -> 1
+assert.equal(parseUnits('-1.0000005', 6), -1000001n)
+assert.throws(() => parseUserAmount('1.0000005', 6), AmountError)
+
+// 4) inne wejscia odrzucane przez viem
+for (const bad of ['', ' 1.5', '1,5', '1e3']) assert.throws(() => parseUnits(bad, 6))
+assert.equal(parseUnits('.5', 6), 500000n) // viem to przyjmuje...
+assert.throws(() => parseUserAmount('.5', 6), AmountError) // ...my nie (UI ma pokazac "0.5")
+
+// 5) formatUnits: dokladny string, Number() gubi cyfry
+const big = 123456789012345678901n
+assert.equal(formatUnits(big, 18), '123.456789012345678901')
+assert.equal(Number(formatUnits(big, 18)), 123.45678901234568)
+assert.equal(formatUnits(1000000n, 6), '1')       // bez ".000000"
+assert.equal(formatUnits(-5n, 6), '-0.000005')
+
+// 6) jednostki gazu
+assert.equal(parseGwei('1.5'), 1500000000n)
+assert.equal(parseEther('0.01'), 10000000000000000n)
+console.log('OK')
+```
+
+## Weryfikacja
+```
+npm i viem@^2.58 && npx tsx amounts.test.ts
+```
+Oczekiwany wynik: `OK`.
+
+Wartosci w asercjach (`1000001n`, `1n` dla `'0.0000005'`, wyjatek dla `"1e-7"`, `'123.456789012345678901'` itd.) zostaly sprawdzone przez uruchomienie oryginalnego `src/utils/unit/Value.ts` z viem 2.58.7 (`parseUnits`/`formatUnits` to cienkie wrappery na `Value.from`/`Value.format`). Wartosci float (`8199999`, `1004999`) pochodza z node 22.
+
+## Pulapki
+- **`parseUnits` zaokragla, nie obcina.** To nie jest zachowanie ethers v5 (tam `parseUnits` rzucal `fractional component exceeds decimals`). Przy migracji z ethers kod, ktory polegal na wyjatku, zaczyna po cichu zaokraglac.
+- **`decimals` z kontraktu, nie z glowy.** USDC/USDT maja 6, WBTC 8, wiekszosc ERC-20 18, ale sa wyjatki (np. GUSD ma 2). Czytaj `decimals()` z kontraktu raz i cache'uj per adres i per chain. USDC na roznych chainach tez ma 6, a mostkowane wersje bywaja inne.
+- **`formatUnits` obcina zera na koncu** (`'1'`, nie `'1.000000'`). Do wyswietlania z ustalona liczba miejsc formatuj sam. Nie rob tego przez `Number().toFixed()`, tylko stringowo, z dopelnieniem zerami.
+- **Ujemne kwoty**: viem je parsuje (`'-1.5'` przechodzi). Regex aplikacji powinien je odrzucac, zanim trafia do logiki wyplat.
+- **JSON i bigint**: `JSON.stringify({ v: 1n })` rzuca `TypeError: Do not know how to serialize a BigInt`. Przez API przesylaj kwoty jako stringi w najmniejszej jednostce (`"8200000"`), a nie jako liczby.
+- **Gaz**: `gas` to liczba jednostek gazu (np. `21000n`), a nie wartosc w gwei. W gwei/wei podaje sie `maxFeePerGas` i `maxPriorityFeePerGas` (np. `parseGwei('30')`).
+<<<KONIEC>>>
+
+<<<LEKCJA>>>
+<<<USER>>>
+robie gasless approve przez permit (ERC-2612) na moim tokenie (OZ ERC20Permit, name "MyToken"). podpis robie w viem, recoverTypedDataAddress zwraca poprawny adres ownera, a kontrakt i tak revertuje `ERC2612InvalidSigner`. jak to mozliwe skoro podpis "jest dobry"?
+
+```ts
+const signature = await account.signTypedData({
+  domain: { name: 'MyToken', chainId: 1, verifyingContract: token },
+  types: {
+    Permit: [
+      { name: 'owner', type: 'address' },
+      { name: 'spender', type: 'address' },
+      { name: 'value', type: 'uint256' },
+      { name: 'nonce', type: 'uint256' },
+      { name: 'deadline', type: 'uint256' },
+    ],
+  },
+  primaryType: 'Permit',
+  message: { owner: account.address, spender, value: parseEther('1'), nonce: 0n, deadline: 1700000000n },
+})
+```
+<<<ASSISTANT>>>
+## Zrozumienie
+`recoverTypedDataAddress` sprawdza tylko spojnosc wewnetrzna: "podpis pasuje do tego, co JA zahashowalem". Kontrakt hashuje SWOJA wersje danych, wiec jesli domena sie rozni, digesty sa rozne. `ecrecover` w kontrakcie zwraca wtedy obcy adres, a OZ zglasza `ERC2612InvalidSigner(recovered, owner)`.
+
+Tu rozni sie domena: **brakuje `version`.** W viem typ `EIP712Domain` jest budowany automatycznie z pol, ktore obiekt `domain` faktycznie ma (`getTypesForEIP712Domain`):
+
+```text
+domain?.name != null && { name: 'name', type: 'string' },
+domain?.version != null && { name: 'version', type: 'string' },
+...
+```
+
+Bez `version` viem hashuje `EIP712Domain(string name,uint256 chainId,address verifyingContract)`. OZ `ERC20Permit` (przez `EIP712`) zawsze hashuje `EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)` z `version = "1"` (`ERC20Permit` wola `EIP712(name, "1")`). Masz rozne typehashe domeny, wiec rozne `DOMAIN_SEPARATOR` i rozne digesty.
+
+Inne realne przyczyny tego samego objawu, do sprawdzenia od razu: zly `chainId` (fork lub testnet), zly `nonce` (kazdy udany `permit` go zwieksza), `name` inne niz w konstruktorze (np. "USD Coin" vs "USDC"), `version` inne niz "1" (USDC ma "2"), a dla proxy `verifyingContract` = adres implementacji zamiast proxy.
+
+## Plan
+1. Nie zgadywac domeny: odczytac ja z kontraktu przez ERC-5267 `eip712Domain()` (OZ >= 4.9 / 5.x to implementuje).
+2. Porownac `domainSeparator({ domain })` z viem z `DOMAIN_SEPARATOR()` z kontraktu. Jesli sie roznia, przerwac PRZED podpisaniem.
+3. `nonce` brac z `nonces(owner)` z kontraktu, nie z lokalnego licznika.
+4. Podpisac, rozbic podpis na `v, r, s` przez `parseSignature` i wywolac `permit`.
+5. Test offline z wartosciami policzonymi niezaleznie, pokazujacy roznice digestu z `version` i bez.
+
+**Dlaczego tak, a nie inaczej:**
+- **`eip712Domain()` zamiast stalych w kodzie.** Domena jest czescia kontraktu, nie klienta. Twarde stale przestaja dzialac przy redeployu z inna nazwa, na innym chainie albo po upgrade proxy, ktory zmienia `version`. ERC-5267 istnieje wlasnie po to, zeby klient nie zgadywal. Pole `fields` (bitmapa) mowi wprost, ktore pola sa w domenie.
+- **Porownanie z `DOMAIN_SEPARATOR()` jako bezpiecznik.** Starsze tokeny (DAI, USDC v1) nie maja `eip712Domain()`, ale prawie wszystkie maja `DOMAIN_SEPARATOR()`. Jedno porownanie 32 bajtow wylapuje kazdy blad domeny, zanim user zaplaci za revertujaca transakcje.
+- **Nie dodajemy `EIP712Domain` do `types` recznie.** viem pozwala go nadpisac (`{ EIP712Domain: ..., ...parameters.types }`), ale wtedy dwa zrodla prawdy moga sie rozjechac. Lepiej przekazac pelny obiekt `domain` i pozwolic viem wyprowadzic typ.
+
+## Rozwiazanie
+```ts
+// permit.ts  -  viem ^2.58
+import {
+  type Address, type Hex, type PublicClient, type WalletClient,
+  domainSeparator, parseAbi, parseSignature, hashTypedData,
+} from 'viem'
+
+const erc2612Abi = parseAbi([
+  'function nonces(address owner) view returns (uint256)',
+  'function DOMAIN_SEPARATOR() view returns (bytes32)',
+  'function eip712Domain() view returns (bytes1 fields, string name, string version, uint256 chainId, address verifyingContract, bytes32 salt, uint256[] extensions)',
+  'function permit(address owner, address spender, uint256 value, uint256 deadline, uint8 v, bytes32 r, bytes32 s)',
+])
+
+export const permitTypes = {
+  Permit: [
+    { name: 'owner', type: 'address' },
+    { name: 'spender', type: 'address' },
+    { name: 'value', type: 'uint256' },
+    { name: 'nonce', type: 'uint256' },
+    { name: 'deadline', type: 'uint256' },
+  ],
+} as const
+
+type Domain = { name?: string; version?: string; chainId?: number; verifyingContract?: Address; salt?: Hex }
+
+/** ERC-5267: bity fields -> tylko obecne pola (0x0f = name|version|chainId|verifyingContract) */
+export async function readDomain(client: PublicClient, token: Address): Promise<Domain> {
+  const [fields, name, version, chainId, verifyingContract, salt] = await client.readContract({
+    address: token, abi: erc2612Abi, functionName: 'eip712Domain',
+  })
+  const f = Number(fields)
+  const d: Domain = {}
+  if (f & 0x01) d.name = name
+  if (f & 0x02) d.version = version
+  if (f & 0x04) d.chainId = Number(chainId)
+  if (f & 0x08) d.verifyingContract = verifyingContract
+  if (f & 0x10) d.salt = salt
+  return d
+}
+
+export async function assertDomain(client: PublicClient, token: Address, domain: Domain) {
+  const onchain = await client.readContract({ address: token, abi: erc2612Abi, functionName: 'DOMAIN_SEPARATOR' })
+  const local = domainSeparator({ domain })
+  if (onchain.toLowerCase() !== local.toLowerCase()) {
+    throw new Error(`DOMAIN_SEPARATOR mismatch: chain=${onchain} local=${local} domain=${JSON.stringify(domain)}`)
+  }
+}
+
+export async function signAndSubmitPermit(opts: {
+  publicClient: PublicClient
+  walletClient: WalletClient // z account (np. privateKeyToAccount) i chain
+  token: Address
+  spender: Address
+  value: bigint
+  deadline: bigint
+}) {
+  const { publicClient, walletClient, token, spender, value, deadline } = opts
+  const account = walletClient.account!
+  const domain = await readDomain(publicClient, token).catch(async () => {
+    // token bez ERC-5267: domena OZ ERC20Permit jest domyslna, ale MUSI przejsc assertDomain
+    const name = await publicClient.readContract({
+      address: token, abi: parseAbi(['function name() view returns (string)']), functionName: 'name',
+    })
+    return { name, version: '1', chainId: await publicClient.getChainId(), verifyingContract: token }
+  })
+  await assertDomain(publicClient, token, domain)
+
+  const nonce = await publicClient.readContract({
+    address: token, abi: erc2612Abi, functionName: 'nonces', args: [account.address],
+  })
+  const message = { owner: account.address, spender, value, nonce, deadline }
+  const signature = await walletClient.signTypedData({
+    account, domain, types: permitTypes, primaryType: 'Permit', message,
+  })
+  const { v, r, s } = parseSignature(signature)
+  return walletClient.writeContract({
+    account, chain: walletClient.chain, address: token, abi: erc2612Abi, functionName: 'permit',
+    args: [account.address, spender, value, deadline, Number(v), r, s],
+  })
+}
+
+export { hashTypedData }
+```
+
+```ts
+// permit.test.ts  -  offline, npx tsx permit.test.ts
+import assert from 'node:assert/strict'
+import { domainSeparator, hashTypedData, recoverTypedDataAddress, parseEther } from 'viem'
+import { privateKeyToAccount } from 'viem/accounts'
+import { permitTypes } from './permit.ts'
+
+const account = privateKeyToAccount(`0x${'11'.repeat(32)}`) // klucz TYLKO testowy
+const verifyingContract = '0xCcCCccccCCCCcCCCCCCcCcCccCcCCCcCcccccccC'
+const message = {
+  owner: account.address,
+  spender: '0x2222222222222222222222222222222222222222',
+  value: parseEther('1'),
+  nonce: 0n,
+  deadline: 1700000000n,
+} as const
+
+const good = { name: 'MyToken', version: '1', chainId: 1, verifyingContract } as const
+const bad = { name: 'MyToken', chainId: 1, verifyingContract } as const // Twoja wersja
+
+assert.equal(account.address, '0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A')
+assert.equal(domainSeparator({ domain: good }), '0x6aac03989e410614469e05fa56f6630c80370c1fa0717a5f34816c8f43da6809')
+assert.equal(domainSeparator({ domain: bad }), '0x1f3659afcec6914312743b7ac88b0fbb55f903a73a9e4b2a13e0c2bd78d170f0')
+
+const td = (domain: any) => ({ domain, types: permitTypes, primaryType: 'Permit' as const, message })
+assert.equal(hashTypedData(td(good)), '0xcb9cbc810fc033e0b59c465382e34d71c1ca403ac6c4a445ece6f76a58d0e707')
+assert.equal(hashTypedData(td(bad)), '0xbe6dfe7bf61eded4357c0e2d62d4f3474f98a9789046b8063bde81f84e1aa40e')
+
+const sig = await account.signTypedData(td(good))
+assert.equal(sig,
+  '0xaead8e0a1658c7701aa77c081c6e9a6e7f0209ac56b68954c649c06c428d03d3' +
+  '652a5ded0bc9362c8b1d076d991ebfe3b92dc29663755a50258251b3537d54941c')
+
+// "podpis jest dobry" - ale tylko wzgledem domeny, ktora sam podales:
+const sigBad = await account.signTypedData(td(bad))
+assert.equal(await recoverTypedDataAddress({ ...td(bad), signature: sigBad }), account.address)
+// kontrakt liczy digest z DOBRA domena -> odzyska kogos innego:
+assert.notEqual(await recoverTypedDataAddress({ ...td(good), signature: sigBad }), account.address)
+console.log('OK')
+```
+
+## Weryfikacja
+```
+npm i viem@^2.58 && npx tsx permit.test.ts
+```
+Oczekiwany wynik: `OK`.
+
+Separator domeny, oba digesty i podpis (RFC 6979: viem 2.58 domyslnie podpisuje deterministycznie, `extraEntropy: false`) zostaly policzone niezaleznie od viem: osobna implementacja keccak256, kodowania EIP-712 i ECDSA. Ta sama implementacja odtwarza oficjalny digest przykladu "Mail" z EIP-712 (`0xbe609aee...57bd2`).
+
+Online: na Anvilu z wdrozonym OZ `ERC20Permit("MyToken")` wywolaj `signAndSubmitPermit`. Potem `allowance(owner, spender)` powinno zwrocic `value`, a `nonces(owner)` wzrosnac o 1.
+
+## Pulapki
+- **`v` w `permit` to `uint8`.** `parseSignature` zwraca `v` jako `bigint` (27n/28n) oraz `yParity`. `Number(v)` jest konieczne. Nie podawaj `yParity` (0/1): `ecrecover` z v=0/1 zwraca `address(0)`.
+- **`deadline` w SEKUNDACH** (`block.timestamp`), nie w milisekundach. `BigInt(Date.now())` da deadline w roku ~55000. Przejdzie, ale to blad logiczny i ryzyko: podpis praktycznie nie wygasa.
+- **Front-running permitu.** Ktos moze wyslac Twoj podpis do `permit` przed Toba. Nonce zostanie zuzyty, a Twoja transakcja zrevertuje (allowance jest juz ustawione). Kontrakty przyjmujace permit powinny robic `try permit(...) {} catch {}` i sprawdzac `allowance`. To znany wzorzec ("permit griefing").
+- **Proxy:** `verifyingContract` to adres PROXY (`address(this)` w kontekscie delegatecall). Odczyt `eip712Domain()` przez proxy daje to automatycznie.
+- **DAI i stare tokeny** maja inny typ Permit (`holder, spender, nonce, expiry, allowed`). Ten kod ich nie obsluzy. `assertDomain` przejdzie, a revert bedzie na typie wiadomosci.
+- **chainId jako number.** viem koduje go jako uint256. Przy forku mainnetu na Anvilu (chainId 31337 vs 1) `DOMAIN_SEPARATOR` w OZ jest liczony z `block.chainid`. Zawsze bierz chainId z RPC albo z `eip712Domain()`.
+<<<KONIEC>>>
+
+<<<LEKCJA>>>
+<<<USER>>>
+need an offline signer for EIP-1559 txs with viem (air-gapped box, no RPC). build raw tx -> sign -> output hex, and on the online box parse it back + verify the sender before broadcasting. sepolia, plain ETH transfer. what fields do i absolutely need and what are the footguns?
+<<<ASSISTANT>>>
+## Zrozumienie
+Offline nie ma RPC, wiec WSZYSTKO, co zwykle uzupelnia `prepareTransactionRequest` (nonce, fee, gas, chainId), trzeba podac jawnie. Przy podpisywaniu viem robi dokladnie to (`accounts/utils/signTransaction.ts`):
+
+```text
+const signature = await sign({ hash: keccak256(await serializer(signableTransaction)), privateKey })
+return await serializer(transaction, signature)
+```
+
+czyli `keccak256(0x02 || rlp([chainId, nonce, maxPriorityFeePerGas, maxFeePerGas, gas, to, value, data, accessList]))`, a potem ta sama lista + `[yParity, r, s]`. Kolejnosc pol widac w `serializeTransactionEIP1559`.
+
+Pola obowiazkowe dla typu 2: `chainId`, `nonce`, `maxFeePerGas`, `maxPriorityFeePerGas`, `gas`, `to`, `value`. `data` i `accessList` moga byc puste. Brak `chainId` to blad (`assertTransactionEIP1559`: `chainId <= 0` -> `InvalidChainIdError`). Brak `nonce` NIE jest bledem: serializer zakoduje `'0x'`, czyli nonce 0. To pierwsza pulapka.
+
+## Plan
+1. Box offline: `buildAndSign(params)`, ktory waliduje pola jawnie i zwraca `{ raw, hash }`.
+2. Box online: `inspect(raw, expected)`, czyli `parseTransaction` + `recoverTransactionAddress` + porownanie z tym, co user zatwierdzil (to, value, chainId, max koszt).
+3. Dopiero potem `sendRawTransaction`.
+4. Deterministyczny test na kluczu testowym z wartosciami policzonymi niezaleznie.
+
+**Why this way:**
+- **Explicit `type: 'eip1559'` and a hand-rolled field check.** viem infers the type from the fields (`maxFeePerGas` present -> eip1559). A missing `maxFeePerGas` silently gives a *legacy* or invalid tx instead of an error. On an air-gapped signer you want loud failures, not inference.
+- **Verify on the online box by recovering, not by trusting the JSON.** The raw hex is the only thing that gets broadcast. Re-parsing it and recovering the sender protects against a compromised transport (QR/USB) swapping `to` or `value`, and against signing with the wrong key.
+- **Max cost = `gas * maxFeePerGas + value`.** That's the worst case the account must cover (the node checks balance against it), and it's the number a human should approve, not `gasPrice`-style estimates.
+- **`hash` computed from raw.** `keccak256(raw)` is the tx hash you'll see on Etherscan. Recording it before broadcast lets you track the tx even if the RPC call times out.
+
+## Rozwiazanie
+```ts
+// offline-signer.ts  -  viem ^2.58
+import {
+  type Address, type Hex, type TransactionSerializableEIP1559,
+  keccak256, parseTransaction, recoverTransactionAddress, isAddress, getAddress,
+} from 'viem'
+import { privateKeyToAccount } from 'viem/accounts'
+
+export type SignParams = {
+  privateKey: Hex
+  chainId: number
+  nonce: number
+  to: Address
+  value: bigint
+  gas: bigint
+  maxFeePerGas: bigint
+  maxPriorityFeePerGas: bigint
+  data?: Hex
+}
+
+export async function buildAndSign(p: SignParams) {
+  if (!Number.isSafeInteger(p.chainId) || p.chainId <= 0) throw new Error('chainId required')
+  if (!Number.isSafeInteger(p.nonce) || p.nonce < 0) throw new Error('nonce required (no RPC to fill it)')
+  if (!isAddress(p.to)) throw new Error('bad to')
+  if (p.gas < 21000n) throw new Error('gas < 21000 (intrinsic minimum)')
+  if (p.maxPriorityFeePerGas > p.maxFeePerGas) throw new Error('tip > fee cap')
+
+  const account = privateKeyToAccount(p.privateKey)
+  const tx: TransactionSerializableEIP1559 = {
+    type: 'eip1559',
+    chainId: p.chainId,
+    nonce: p.nonce,
+    to: p.to,
+    value: p.value,
+    gas: p.gas,
+    maxFeePerGas: p.maxFeePerGas,
+    maxPriorityFeePerGas: p.maxPriorityFeePerGas,
+    data: p.data,
+  }
+  const raw = await account.signTransaction(tx)
+  return { from: account.address, raw, hash: keccak256(raw) }
+}
+
+export type Expected = { from: Address; to: Address; value: bigint; chainId: number; maxCostWei: bigint }
+
+export async function inspect(raw: Hex, exp: Expected) {
+  const tx = parseTransaction(raw)
+  if (tx.type !== 'eip1559') throw new Error(`unexpected type ${tx.type}`)
+  const from = await recoverTransactionAddress({ serializedTransaction: raw as any })
+  const maxCost = (tx.gas ?? 0n) * (tx.maxFeePerGas ?? 0n) + (tx.value ?? 0n)
+  const problems: string[] = []
+  if (getAddress(from) !== getAddress(exp.from)) problems.push(`from ${from}`)
+  if (!tx.to || getAddress(tx.to) !== getAddress(exp.to)) problems.push(`to ${tx.to}`)
+  if ((tx.value ?? 0n) !== exp.value) problems.push(`value ${tx.value}`)
+  if (tx.chainId !== exp.chainId) problems.push(`chainId ${tx.chainId}`)
+  if (maxCost > exp.maxCostWei) problems.push(`maxCost ${maxCost}`)
+  if (problems.length) throw new Error('REFUSING TO BROADCAST: ' + problems.join(', '))
+  return { tx, from, maxCost, hash: keccak256(raw) }
+}
+```
+
+```ts
+// offline-signer.test.ts  -  npx tsx offline-signer.test.ts
+import assert from 'node:assert/strict'
+import { parseEther, parseGwei } from 'viem'
+import { buildAndSign, inspect } from './offline-signer.ts'
+
+const to = '0x2222222222222222222222222222222222222222'
+const signed = await buildAndSign({
+  privateKey: `0x${'11'.repeat(32)}`, // test-only key
+  chainId: 11155111, // sepolia
+  nonce: 0,
+  to,
+  value: parseEther('0.01'),
+  gas: 21000n,
+  maxFeePerGas: parseGwei('30'),
+  maxPriorityFeePerGas: parseGwei('1.5'),
+})
+
+assert.equal(signed.from, '0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A')
+assert.equal(signed.raw,
+  '0x02f87583aa36a7808459682f008506fc23ac00825208942222222222222222222222222222222222222222' +
+  '872386f26fc1000080c001a0aeac7139713aeedd767da8459332a8b93a01b16b33a05e8c37919d7bf62a00cf' +
+  'a009400107cfbabbdd2c47da9f5142fc2caf5fcfde18e92cf40cf889d8494f2fff')
+assert.equal(signed.hash, '0x23b91c4ab5773b63d1333214132df848a41235a8ebe9f99951a33658106d4c4e')
+
+const ok = await inspect(signed.raw, {
+  from: signed.from, to, value: parseEther('0.01'), chainId: 11155111,
+  maxCostWei: parseEther('0.011'),
+})
+assert.equal(ok.maxCost, 21000n * parseGwei('30') + parseEther('0.01')) // 0.01063 ETH
+assert.equal(ok.tx.yParity, 1)
+
+// tampered transport: wrong expected recipient must be refused
+await assert.rejects(inspect(signed.raw, {
+  from: signed.from, to: '0x3333333333333333333333333333333333333333',
+  value: parseEther('0.01'), chainId: 11155111, maxCostWei: parseEther('1'),
+}), /REFUSING/)
+
+// footgun: nonce missing is NOT an error in the serializer -> our guard catches it
+await assert.rejects(buildAndSign({ ...({} as any), privateKey: `0x${'11'.repeat(32)}`, chainId: 1, to } as any), /nonce required/)
+console.log('OK')
+```
+
+## Weryfikacja
+```
+npm i viem@^2.58 && npx tsx offline-signer.test.ts
+```
+Expected: `OK`.
+
+The raw tx, its hash and `yParity = 1` were computed independently of viem (own RLP + keccak256 + RFC 6979 ECDSA). Recovering the sender from that signature gives `0x19e7...ff2a`, i.e. the test key's address. Decoding the raw prefix by hand: `02` type, `f875` list, `83aa36a7` = chainId 11155111, `80` = nonce 0, `8459682f00` = 1.5 gwei, `8506fc23ac00` = 30 gwei, `825208` = 21000, `94 2222..` = to, `872386f26fc10000` = 0.01 ETH, `80` empty data, `c0` empty access list, `01` yParity, then r and s.
+
+Online broadcast (only after `inspect` passes): `publicClient.sendRawTransaction({ serializedTransaction: raw })`, then `waitForTransactionReceipt({ hash })`.
+
+## Pulapki
+- **Nonce on the offline box.** A stale nonce (already used) gets `nonce too low`. A gap (too high) sits in the mempool forever and blocks everything after it. Fetch `getTransactionCount({ address, blockTag: 'pending' })` on the online box and carry it over together with the fees.
+- **Fees go stale.** Offline signing + slow transport = `maxFeePerGas` may be below `baseFee` by broadcast time. Then the tx just waits; it is not rejected. Common practice is `maxFeePerGas = 2 * baseFee + tip`. You pay only `baseFee + tip`, and the cap is just the ceiling.
+- **Replacement (speed-up/cancel)** needs the same nonce and a fee bump of at least 10% on BOTH `maxFeePerGas` and `maxPriorityFeePerGas` (geth default), otherwise `replacement transaction underpriced`.
+- **chainId is your replay protection.** Signing with chainId 1 for a sepolia tx produces a valid MAINNET tx if that nonce is unused there. Pin the chainId to the network the user selected and show it in the confirmation UI.
+- **`gas: 21000n` only for plain transfers to an EOA.** Sending to a contract (or a smart wallet with a `receive` hook) needs more; estimate on the online box (`estimateGas`) and add margin.
+- **Key handling:** `privateKeyToAccount` takes a `0x`-prefixed 32-byte hex. Keep it out of logs and argv, and on the offline box read it from a file with restrictive permissions or from an HSM.
+<<<KONIEC>>>
+
+<<<LEKCJA>>>
+<<<USER>>>
+viem, transfer na moim tokenie (OZ 5.x ERC20). jak user nie ma srodkow to simulateContract rzuca, a w UI chce pokazac ladny komunikat "masz X, potrzebujesz Y". teraz robie `if (e.message.includes('insufficient'))` i nie dziala, w message mam tylko:
+
+```
+The contract function "transfer" reverted with the following signature:
+0xe450d38c
+```
+abi biore z `erc20Abi` z viem. jak to porzadnie zdekodowac? i co z panicami typu overflow?
+<<<ASSISTANT>>>
+## Zrozumienie
+Revert jest poprawny i zawiera wszystkie dane, ktore chcesz pokazac. viem po prostu nie umie go nazwac, bo **w ABI nie ma definicji tego bledu**.
+
+OpenZeppelin 5.x zamienil `require(..., "ERC20: transfer amount exceeds balance")` na custom error z EIP-6093:
+`error ERC20InsufficientBalance(address sender, uint256 balance, uint256 needed)`, selektor `0xe450d38c`.
+`erc20Abi` z viem opisuje standardowy interfejs ERC-20 (funkcje i eventy), a custom errors nie sa czescia standardu, wiec ich tam nie ma.
+
+W `ContractFunctionRevertedError` widac caly mechanizm:
+- `decodeErrorResult({ abi, data })` szuka w `[...abi, solidityError, solidityPanic]` bledu, ktorego `toFunctionSelector` rowna sie pierwszym 4 bajtom danych.
+- Jesli znajdzie `Error(string)`, ustawia `reason` na tekst. Jesli `Panic(uint256)`, ustawia `reason` z tabeli `panicReasons`. Jesli custom error, ustawia `data = { errorName, args, abiItem }`.
+- Jesli nie znajdzie niczego (Twoj przypadek), ustawia tylko `signature = '0xe450d38c'` i komunikat "reverted with the following signature".
+
+Dlatego `e.message.includes(...)` jest kruche z dwoch powodow: tresc komunikatu zalezy od tego, czy ABI zna blad, a sam tekst message to format dla ludzi, ktory moze sie zmienic miedzy wersjami viem.
+
+## Plan
+1. Rozszerzyc ABI o bledy EIP-6093 z OZ 5.x (`parseAbi`).
+2. Zlapac blad, przejsc po lancuchu `cause` przez `err.walk()` do `ContractFunctionRevertedError` i rozgalezic po `data.errorName`, a nie po tekscie.
+3. Obsluzyc trzy klasy: custom error (z argumentami), `Error(string)` (stare kontrakty / `require` z tekstem) i `Panic` (kod liczbowy).
+4. Dla nieznanych selektorow zwrocic selektor do logow (`signature` / `raw`).
+5. Test offline: konstruujemy `ContractFunctionRevertedError` bezposrednio z surowymi danymi revertu policzonymi niezaleznie.
+
+**Dlaczego tak, a nie inaczej:**
+- **`walk()` zamiast `instanceof` na zewnetrznym bledzie.** `simulateContract` rzuca `ContractFunctionExecutionError`, ktory w `cause` ma `ContractFunctionRevertedError`, a ten moze miec jeszcze glebsze `cause` (blad RPC). `BaseError.walk(fn)` przechodzi rekurencyjnie po `cause` i zwraca pierwszy pasujacy element. Nie musisz znac glebokosci, a ta rozni sie miedzy `simulateContract`, `estimateGas` i `writeContract`.
+- **Rozgalezienie po `errorName`.** Nazwy bledow i typy argumentow sa czescia ABI, wiec TypeScript (przy `as const`) zawezi `args` do `[address, bigint, bigint]`. To kontrakt, a nie parsowanie stringow.
+- **Panic jako liczba, nie tekst.** `0x11` (overflow) i `0x12` (dzielenie przez 0) to bledy logiki kontraktu, a nie usera. W UI pokazujesz "blad kontraktu", a do monitoringu leci kod. `reason` z viem jest dobry do logu, ale decyzje podejmuj po kodzie.
+
+## Rozwiazanie
+```ts
+// contract-errors.ts  -  viem ^2.58
+import {
+  BaseError, ContractFunctionRevertedError, decodeErrorResult,
+  erc20Abi, formatUnits, parseAbi, type Hex,
+} from 'viem'
+
+// EIP-6093 (OpenZeppelin 5.x)
+export const oz5Erc20Errors = parseAbi([
+  'error ERC20InsufficientBalance(address sender, uint256 balance, uint256 needed)',
+  'error ERC20InvalidSender(address sender)',
+  'error ERC20InvalidReceiver(address receiver)',
+  'error ERC20InsufficientAllowance(address spender, uint256 allowance, uint256 needed)',
+  'error ERC20InvalidApprover(address approver)',
+  'error ERC20InvalidSpender(address spender)',
+])
+export const tokenAbi = [...erc20Abi, ...oz5Erc20Errors] as const
+
+export type UiError =
+  | { kind: 'insufficientBalance'; have: string; need: string }
+  | { kind: 'insufficientAllowance'; have: string; need: string }
+  | { kind: 'invalidAddress'; field: string }
+  | { kind: 'revertString'; message: string }
+  | { kind: 'panic'; code: bigint; message?: string }
+  | { kind: 'unknownRevert'; selector?: Hex; raw?: Hex }
+  | { kind: 'notARevert'; message: string }
+
+export function toUiError(err: unknown, decimals: number): UiError {
+  if (!(err instanceof BaseError)) return { kind: 'notARevert', message: String(err) }
+  const rev = err.walk((e) => e instanceof ContractFunctionRevertedError)
+  if (!(rev instanceof ContractFunctionRevertedError)) {
+    return { kind: 'notARevert', message: err.shortMessage } // np. brak gazu, RPC down, user odrzucil
+  }
+  const d = rev.data
+  if (!d) return { kind: 'unknownRevert', selector: rev.signature, raw: rev.raw }
+
+  switch (d.errorName) {
+    case 'ERC20InsufficientBalance': {
+      const [, balance, needed] = d.args as readonly [Hex, bigint, bigint]
+      return { kind: 'insufficientBalance', have: formatUnits(balance, decimals), need: formatUnits(needed, decimals) }
+    }
+    case 'ERC20InsufficientAllowance': {
+      const [, allowance, needed] = d.args as readonly [Hex, bigint, bigint]
+      return { kind: 'insufficientAllowance', have: formatUnits(allowance, decimals), need: formatUnits(needed, decimals) }
+    }
+    case 'ERC20InvalidReceiver':
+    case 'ERC20InvalidSender':
+    case 'ERC20InvalidSpender':
+    case 'ERC20InvalidApprover':
+      return { kind: 'invalidAddress', field: d.errorName.replace('ERC20Invalid', '').toLowerCase() }
+    case 'Error':
+      return { kind: 'revertString', message: (d.args as readonly [string])[0] }
+    case 'Panic':
+      return { kind: 'panic', code: (d.args as readonly [bigint])[0], message: rev.reason }
+    default:
+      return { kind: 'unknownRevert', selector: rev.raw?.slice(0, 10) as Hex, raw: rev.raw }
+  }
+}
+
+/** Gdy masz tylko surowe dane revertu (np. z tracera / eth_call). */
+export const decodeRevert = (data: Hex) => decodeErrorResult({ abi: tokenAbi, data })
+```
+
+```ts
+// contract-errors.test.ts  -  offline, npx tsx contract-errors.test.ts
+import assert from 'node:assert/strict'
+import { ContractFunctionRevertedError, erc20Abi } from 'viem'
+import { toUiError, tokenAbi, decodeRevert } from './contract-errors.ts'
+
+// surowe dane revertu (policzone niezaleznie: selektor + abi.encode)
+const INSUFFICIENT =
+  '0xe450d38c00000000000000000000000019e7e376e7c213b7e7e7e46cc70a5dd086daff2a' +
+  '00000000000000000000000000000000000000000000000000000000004c4b40' + // 5_000_000 (5 USDC)
+  '0000000000000000000000000000000000000000000000000000000000989680'   // 10_000_000 (10 USDC)
+const PANIC_OVERFLOW = '0x4e487b710000000000000000000000000000000000000000000000000000000000000011'
+const ERROR_NOPE =
+  '0x08c379a0' +
+  '0000000000000000000000000000000000000000000000000000000000000020' +
+  '0000000000000000000000000000000000000000000000000000000000000004' +
+  '6e6f706500000000000000000000000000000000000000000000000000000000'
+const UNAUTHORIZED = '0x82b42900' // error Unauthorized()
+
+const rev = (abi: any, data: string) =>
+  new ContractFunctionRevertedError({ abi, data: data as `0x${string}`, functionName: 'transfer' })
+
+// 1) Twoj obecny stan: erc20Abi bez bledow -> tylko selektor
+const before = rev(erc20Abi, INSUFFICIENT)
+assert.equal(before.signature, '0xe450d38c')
+assert.equal(before.data, undefined)
+
+// 2) z pelnym ABI -> nazwa i argumenty
+assert.deepEqual(toUiError(rev(tokenAbi, INSUFFICIENT), 6), { kind: 'insufficientBalance', have: '5', need: '10' })
+const dec = decodeRevert(INSUFFICIENT)
+assert.equal(dec.errorName, 'ERC20InsufficientBalance')
+assert.deepEqual(dec.args, ['0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A', 5000000n, 10000000n])
+
+// 3) Panic i Error(string) dzialaja z KAZDYM ABI (viem dokleja solidityError/solidityPanic)
+const p = toUiError(rev(erc20Abi, PANIC_OVERFLOW), 6)
+assert.equal(p.kind, 'panic')
+assert.equal((p as any).code, 17n)
+assert.equal((p as any).message, 'Arithmetic operation resulted in underflow or overflow.')
+assert.deepEqual(toUiError(rev(erc20Abi, ERROR_NOPE), 6), { kind: 'revertString', message: 'nope' })
+
+// 4) nieznany selektor
+assert.deepEqual(toUiError(rev(tokenAbi, UNAUTHORIZED), 6), {
+  kind: 'unknownRevert', selector: '0x82b42900', raw: '0x82b42900',
+})
+console.log('OK')
+```
+
+## Weryfikacja
+```
+npm i viem@^2.58 && npx tsx contract-errors.test.ts
+```
+Oczekiwany wynik: `OK`.
+
+Selektory zostaly policzone niezaleznie jako `keccak256(sygnatura)[0:4]`: `ERC20InsufficientBalance(address,uint256,uint256)` -> `e450d38c`, `Panic(uint256)` -> `4e487b71`, `Error(string)` -> `08c379a0`, `Unauthorized()` -> `82b42900`. Dane revertu to standardowe `abi.encode` argumentow za selektorem.
+
+Online (Anvil + OZ ERC20 z 5 tokenami na koncie):
+```ts
+try { await publicClient.simulateContract({ account, address: token, abi: tokenAbi, functionName: 'transfer', args: [to, 10n * 10n**6n] }) }
+catch (e) { console.log(toUiError(e, 6)) } // { kind: 'insufficientBalance', have: '5', need: '10' }
+```
+
+## Pulapki
+- **Bledy z innych kontraktow.** Jesli Twoj kontrakt wola router, a revert pochodzi z tokenu, to dane revertu sa bledem TOKENU (Solidity propaguje je przez `bubble up`). ABI przekazane do `simulateContract` musi zawierac bledy wszystkich kontraktow w sciezce wywolania. Inaczej dostaniesz `signature` zamiast nazwy.
+- **Revert bez danych** (`revert()`, `require(cond)` bez tekstu, brak gazu w podwywolaniu): `data === '0x'`. viem rzuca wtedy blad z `reason` z RPC (czesto "execution reverted"). To trafia u mnie w `unknownRevert` z pustym `raw`.
+- **Rozne RPC zwracaja dane revertu roznie.** Niektore publiczne RPC obcinaja `data` albo nie zwracaja go dla `eth_estimateGas`. Do niezawodnego dekodowania uzywaj `simulateContract` (`eth_call`), a nie samego `estimateGas`/`writeContract`.
+- **`as const` przy ABI.** Bez `as const` (lub `parseAbi`) TypeScript nie zawezi `errorName` i `args`. Kod dziala, ale tracisz sprawdzanie typow przy `switch`.
+- **Stare kontrakty OZ 4.x** revertuja `Error(string)` z tekstem `"ERC20: transfer amount exceeds balance"`, bez liczb. Jesli obslugujesz oba, galaz `revertString` musi rozpoznawac ten tekst. Nie da sie z niego wyciagnac `have`/`need`; dociagnij `balanceOf` osobno.
+- **Nieznany selektor** mozna sprawdzic w bazach sygnatur (viem sam podsuwa link do 4byte w `metaMessages`). Pamietaj jednak, ze selektor 4-bajtowy ma kolizje, wiec dopasowanie z bazy to wskazowka, nie dowod.
+<<<KONIEC>>>
+
+<<<LEKCJA>>>
+<<<USER>>>
+indekser wplat USDC: biore receipt z eth_getTransactionReceipt i parseEventLogs z erc20Abi. dwa problemy: 1) raz na jakis czas leci `TypeError: Cannot mix BigInt and other types` przy sumowaniu (wlaczylem strict:false bo wczesniej "gubilo" logi), 2) porownanie adresu odbiorcy z baza czasem nie lapie wplat. kod:
+
+```ts
+const logs = parseEventLogs({ abi: erc20Abi, eventName: 'Transfer', logs: receipt.logs, strict: false })
+let total = 0n
+for (const l of logs) {
+  if (l.args.to === depositAddress) total += l.args.value
+}
+```
+`depositAddress` mam z bazy, lowercase.
+<<<ASSISTANT>>>
+## Zrozumienie
+Oba objawy maja konkretne zrodla w `parseEventLogs` / `decodeEventLog`.
+
+**1. `value === undefined` w trybie `strict: false`.** ERC-20 `Transfer` i ERC-721 `Transfer` maja TEN SAM topic0:
+`keccak256("Transfer(address,address,uint256)") = 0xddf252ad...b3ef`. Roznia sie tylko tym, czy trzeci argument jest `indexed`. ERC-721 ma `tokenId` w `topics[3]`, a `data = '0x'`. W receipt z jednej transakcji (np. swap, mint NFT za USDC) sa logi z wielu kontraktow.
+
+Co robi viem z logiem ERC-721, gdy masz ABI ERC-20:
+- `strict: true` (domyslnie): w petli kandydatow warunek `item.nonIndexedInputs.length > 0 && (!data || data === '0x')` pomija ten log. Dlatego "gubilo logi", ale gubilo te, ktore NIE sa transferami ERC-20.
+- `strict: false`: fallback `decodeEventLogWithPlan(..., strict: false)` dekoduje `from` i `to` z topikow, a `value` musialby wziac z `data`. `data` jest puste, wiec przy `strict=false` nie ma bledu, a `value` zostaje `undefined`. Potem `0n + undefined` daje `TypeError`.
+
+Wniosek: `strict: false` nie odzyskal zadnej wplaty USDC, tylko wpuscil smieci.
+
+**2. Wielkosc liter adresu.** viem dekoduje adresy z topikow jako checksum EIP-55 (`decodeTopic`: `checksumAddress('0x' + value.slice(26))`). `'0x19E7...'` !== `'0x19e7...'`, wiec porownanie stringow z lowercase z bazy zawodzi dla kazdego adresu, ktory ma litery.
+
+Jest tez trzeci, cichy problem: **nie filtrujesz po `log.address`**. Kazdy kontrakt moze wyemitowac `Transfer(from, to, value)` z dowolnymi liczbami. Falszywy token "USDC" wyslany na Twoj deposit address zostalby zaliczony jako wplata. To klasyczny wektor oszustw na gieldy.
+
+## Plan
+1. Filtrowac logi po `address` == oficjalny kontrakt USDC na danym chainie, PRZED dekodowaniem.
+2. Wrocic do `strict: true` (domyslne).
+3. Porownywac adresy znormalizowane: lowercase po obu stronach (albo `isAddressEqual`).
+4. Sprawdzic `receipt.status === 'success'`. Logi z revertowanej transakcji nie istnieja, ale tolerancja na zle zrodla danych nic nie kosztuje.
+5. Klucz idempotencji: `(transactionHash, logIndex)`, zeby reorg lub retry nie zaliczyl wplaty dwa razy.
+6. Test offline na syntetycznym receipt: USDC Transfer, NFT Transfer z tym samym topic0 i falszywy token.
+
+**Dlaczego tak, a nie inaczej:**
+- **Filtr adresu przed dekodowaniem, nie po.** To jedyna rzecz, ktora identyfikuje token. Nazwa eventu, ABI i nawet poprawne dekodowanie nie mowia nic o tym, KTO wyemitowal log. Filtr na wejsciu sprawia tez, ze ERC-721 i obce tokeny w ogole nie docieraja do dekodera.
+- **`strict: true`.** Indekser finansowy musi woleć pominiecie logu, ktorego nie rozumie, od zaliczenia czegos, co jest zle zdekodowane. Gdy log z adresu USDC nie dekoduje sie w strict, to anomalia do alertu, a nie przypadek do obejscia.
+- **Lowercase do porownan, checksum do wyswietlania.** Checksum to mechanizm wykrywania literowek przy wpisywaniu, a nie tozsamosc. Do kluczy w bazie i porownan uzywaj jednej postaci (lowercase); `isAddressEqual` z viem robi to samo.
+
+## Rozwiazanie
+```ts
+// deposits.ts  -  viem ^2.58
+import { type Address, type Hex, type Log, erc20Abi, parseEventLogs, isAddressEqual } from 'viem'
+
+export type Deposit = { txHash: Hex; logIndex: number; from: Address; to: Address; value: bigint }
+
+export function extractDeposits(opts: {
+  logs: Log[]
+  token: Address               // oficjalny kontrakt USDC na TYM chainie
+  depositAddresses: Set<string> // lowercase
+  status?: 'success' | 'reverted'
+}): Deposit[] {
+  if (opts.status && opts.status !== 'success') return []
+  const tokenLogs = opts.logs.filter((l) => isAddressEqual(l.address, opts.token))
+  const parsed = parseEventLogs({ abi: erc20Abi, eventName: 'Transfer', logs: tokenLogs }) // strict: true
+  if (parsed.length !== tokenLogs.filter((l) => l.topics[0] === TRANSFER_TOPIC).length) {
+    // log z adresu USDC z topic0=Transfer, ktory nie zdekodowal sie strict -> alert, nie ignoruj
+    throw new Error('anomalia: Transfer z kontraktu tokenu nie zdekodowal sie')
+  }
+  const out: Deposit[] = []
+  for (const l of parsed) {
+    if (!opts.depositAddresses.has(l.args.to.toLowerCase())) continue
+    out.push({ txHash: l.transactionHash!, logIndex: l.logIndex!, from: l.args.from, to: l.args.to, value: l.args.value })
+  }
+  return out
+}
+
+export const TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef'
+export const sum = (ds: Deposit[]) => ds.reduce((a, d) => a + d.value, 0n)
+```
+
+```ts
+// deposits.test.ts  -  offline, npx tsx deposits.test.ts
+import assert from 'node:assert/strict'
+import { erc20Abi, parseEventLogs, type Log } from 'viem'
+import { extractDeposits, sum, TRANSFER_TOPIC } from './deposits.ts'
+
+const USDC = '0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238' // USDC na sepolii
+const FAKE = '0x000000000000000000000000000000000000dEaD'
+const NFT = '0x1111111111111111111111111111111111111111'
+const pad = (a: string) => ('0x' + a.slice(2).toLowerCase().padStart(64, '0')) as `0x${string}`
+const FROM = '0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A'
+const DEPOSIT = '0x2222222222222222222222222222222222222222'
+const v = (n: bigint) => pad('0x' + n.toString(16))
+
+const base = { blockHash: pad('0xb'), blockNumber: 1n, transactionHash: pad('0xa'), transactionIndex: 0, removed: false }
+const logs = [
+  // 1) prawdziwa wplata 1.5 USDC
+  { ...base, logIndex: 0, address: USDC, topics: [TRANSFER_TOPIC, pad(FROM), pad(DEPOSIT)], data: v(1_500_000n) },
+  // 2) NFT Transfer (ERC-721): ten sam topic0, tokenId=42 w topics[3], data puste
+  { ...base, logIndex: 1, address: NFT, topics: [TRANSFER_TOPIC, pad(FROM), pad(DEPOSIT), v(42n)], data: '0x' },
+  // 3) falszywy "USDC" z innego kontraktu: 1 000 000 USDC
+  { ...base, logIndex: 2, address: FAKE, topics: [TRANSFER_TOPIC, pad(FROM), pad(DEPOSIT)], data: v(1_000_000_000_000n) },
+] as unknown as Log[]
+
+// --- reprodukcja bugow ---
+const loose = parseEventLogs({ abi: erc20Abi, eventName: 'Transfer', logs, strict: false })
+assert.equal(loose.length, 3)
+assert.equal(loose[1].args.value, undefined)                      // NFT -> value undefined
+assert.throws(() => { let t = 0n; for (const l of loose) t += l.args.value as bigint }, TypeError)
+assert.equal(loose[0].args.to, '0x2222222222222222222222222222222222222222')
+assert.equal(loose[0].args.from, FROM)                            // checksum, nie lowercase
+assert.notEqual(loose[0].args.from, FROM.toLowerCase())
+
+const strictAll = parseEventLogs({ abi: erc20Abi, eventName: 'Transfer', logs })
+assert.equal(strictAll.length, 2)                                 // NFT pominiety, ALE fake zaliczony
+
+// --- poprawka ---
+const deps = extractDeposits({ logs, token: USDC, depositAddresses: new Set([DEPOSIT.toLowerCase()]), status: 'success' })
+assert.equal(deps.length, 1)
+assert.equal(sum(deps), 1_500_000n)
+assert.equal(deps[0].logIndex, 0)
+console.log('OK')
+```
+
+## Weryfikacja
+```
+npm i viem@^2.58 && npx tsx deposits.test.ts
+```
+Oczekiwany wynik: `OK`.
+
+Topic0 `0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef` zostal policzony niezaleznie (`keccak256("Transfer(address,address,uint256)")`). Zachowanie dla logu ERC-721 (pominiecie w strict, `value: undefined` w non-strict) wynika bezposrednio z `parseEventLogs.ts` / `decodeEventLog.ts` w viem 2.58.7: warunek pomijania kandydatow i galaz `strict=false` w `decodeMatchedEventLog`. Adres USDC na Sepolii zweryfikuj w dokumentacji Circle przed produkcja; w tescie to tylko etykieta.
+
+## Pulapki
+- **Konfirmacje i reorgi.** Receipt z bloku `latest` moze zniknac. Zaliczaj wplate po N potwierdzeniach (albo z `blockTag: 'finalized'`), a rekord trzymaj z kluczem `(txHash, logIndex)`. Przy reorgu ten sam transfer moze trafic do innego bloku, z innym `blockHash`, ale z tym samym `txHash`.
+- **Tokeny z hookami / fee-on-transfer.** USDC ich nie ma, ale przy innych tokenach `value` w evencie nie musi byc tym, co faktycznie wpadlo. Dla takich tokenow porownuj `balanceOf` przed i po.
+- **USDC ma blacklistę i jest upgradowalnym proxy.** Adres kontraktu (proxy) jest staly. Filtruj po adresie proxy, nie po adresie implementacji.
+- **`eventName` nie zastepuje filtra adresu.** To tylko filtr po nazwie z ABI, a nazwe moze wyemitowac kazdy kontrakt.
+- **`eth_getLogs` zamiast receiptow** dla skanowania wielu blokow: podaj `address: USDC` i `topics: [TRANSFER_TOPIC, null, pad(deposit)]` do filtra RPC. Wtedy wezel robi filtrowanie po adresie i odbiorcy, a Ty dekodujesz tylko trafienia. Uwazaj na limity zakresu blokow u providerow.
+- **Mieszanie wielu chainow:** ten sam adres USDC nie istnieje na kazdym chainie, a ten sam deposit address na roznych chainach to rozne konta. Klucz w bazie: `(chainId, txHash, logIndex)`.
+<<<KONIEC>>>

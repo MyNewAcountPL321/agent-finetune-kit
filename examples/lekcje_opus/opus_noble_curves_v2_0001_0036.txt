@@ -1,0 +1,645 @@
+<<<LEKCJA>>>
+<<<USER>>>
+podbilem @noble/curves z 1.x na 2.4 i podpisywanie wiadomosci ethereum (personal_sign) mi sie rozjechalo. najpierw lecialy bledy z importem i toCompactHex, poprawilem na ponizsze. teraz podpis sie generuje, ma 65 bajtow, ale ethers.verifyMessage / ecrecover w kontrakcie zwraca jakis losowy adres zamiast mojego. klucz testowy 0x1111...11
+
+```js
+import { secp256k1 } from '@noble/curves/secp256k1.js';
+import { keccak_256 } from '@noble/hashes/sha3.js';
+import { bytesToHex, hexToBytes } from '@noble/curves/utils.js';
+
+const sk = hexToBytes('11'.repeat(32));
+const msg = new TextEncoder().encode('hello');
+const prefix = new TextEncoder().encode('\x19Ethereum Signed Message:\n' + msg.length);
+const hash = keccak_256(new Uint8Array([...prefix, ...msg]));
+
+const sig = secp256k1.sign(hash, sk, { format: 'recovered' });
+console.log('0x' + bytesToHex(sig));
+```
+<<<ASSISTANT>>>
+## Zrozumienie
+Import i typy masz juz dobre. Zostaly dwa bledy semantyczne. Oba wynikaja ze zmian w v2 i oba sa "ciche": kod nie rzuca wyjatku, tylko produkuje poprawny matematycznie podpis czegos innego, niz myslisz.
+
+1. **Podwojne hashowanie (`prehash`).** W v2 `sign()` domyslnie robi `prehash: true`, czyli sam hashuje wiadomosc wbudowanym hashem krzywej (dla secp256k1 to sha256). W v1 domyslne bylo `prehash: false`. Ty podajesz juz gotowy `keccak_256(...)`, wiec biblioteka podpisuje `sha256(keccak256(prefix||msg))`. Ethereum (`ecrecover`, `verifyMessage`) odtwarza klucz z `keccak256(prefix||msg)`. Podpis jest prawidlowy dla innego skrotu, a odzyskiwanie klucza z innym skrotem zawsze "udaje sie" i daje inny, losowo wygladajacy punkt. Dlatego dostajesz losowy adres zamiast bledu. W README noble jest to opisane wprost: `prehash: false` sluzy wlasnie do "custom hash (e.g. secp256k1 + keccak_256)".
+2. **Kolejnosc bajtow w formacie `recovered`.** Noble koduje go jako `recid || r || s`: bajt odzyskiwania jest PIERWSZY i ma wartosc 0..3 (widac to w `Signature.toBytes`: `concatBytes(Uint8Array.of(this.assertRecovery()), rb, sb)`). Ethereum oczekuje `r || s || v`, gdzie `v = 27 + recid` (dla personal_sign i `ecrecover`). Twoje 65 bajtow ma wiec dobra dlugosc, ale zly uklad, i dekoder Ethereum czyta `r` przesuniete o jeden bajt.
+
+## Plan
+1. Liczyc `keccak_256(prefix||msg)` samemu i podpisywac z `{ prehash: false, format: 'recovered' }`.
+2. Przepakowac wynik: `recid = sig[0]`, `rs = sig.slice(1)`, wynik `rs || (27 + recid)`.
+3. Dopisac funkcje odwrotna (recover) i liczenie adresu z checksumem EIP-55, zeby test byl samowystarczalny i nie wymagal ethers.
+4. Test z deterministycznym kluczem `0x11..11` i wartosciami oczekiwanymi policzonymi niezaleznie.
+
+**Dlaczego tak, a nie inaczej:**
+- **`prehash: false` zamiast "niech noble hashuje".** Noble moze hashowac tylko swoim hashem krzywej (sha256). Ethereum uzywa keccak256, ktorego noble nie wstawi za Ciebie. Gdy protokol definiuje wlasny skrot, liczysz go sam i mowisz bibliotece, ze dostaje gotowy digest. Ta sama zasada dotyczy Bitcoina (sighash = double-sha256): tam tez zawsze `prehash: false`.
+- **`format: 'recovered'` zamiast `compact` + szukanie v.** Bez bitu odzyskiwania musialbys probowac v=27 i v=28 i porownywac adresy. Noble zna `recid` z podpisywania (parzystosc `R.y` + korekta przy normalizacji lowS), wiec bierzesz go od zrodla.
+- **lowS zostawiamy domyslne (`true`).** Ethereum od EIP-2 odrzuca podpisy z wysokim `s` na poziomie transakcji, a OpenZeppelin `ECDSA.recover` odrzuca je tez dla wiadomosci. Noble przy normalizacji `s -> n - s` sam robi `recovery ^= 1`, wiec `recid` pozostaje spojny z `s`.
+- **Adres liczymy z klucza nieskompresowanego bez bajtu `0x04`.** Adres to ostatnie 20 bajtow `keccak256(X||Y)`, 64 bajty. Podanie 65 bajtow (z `0x04`) albo 33 (skompresowany) da inny, poprawnie wygladajacy adres. To drugi najczestszy cichy blad w tym miejscu.
+
+## Rozwiazanie
+```js
+// eth-personal-sign.mjs
+// node >= 20.19 (noble v2 jest ESM-only)
+// npm i @noble/curves@2 @noble/hashes@2
+import { secp256k1 } from '@noble/curves/secp256k1.js';
+import { keccak_256 } from '@noble/hashes/sha3.js';
+import { bytesToHex, hexToBytes, concatBytes, equalBytes } from '@noble/curves/utils.js';
+import assert from 'node:assert/strict';
+
+const enc = new TextEncoder();
+
+/** EIP-191 v0x45: keccak256("\x19Ethereum Signed Message:\n" + len + msg) */
+export function hashPersonalMessage(msg) {
+  const m = typeof msg === 'string' ? enc.encode(msg) : msg;
+  // dlugosc w BAJTACH, zapisana dziesietnie jako tekst ASCII
+  const prefix = enc.encode('\x19Ethereum Signed Message:\n' + String(m.length));
+  return keccak_256(concatBytes(prefix, m));
+}
+
+/** Adres z checksumem EIP-55. pubUncompressed: 65 bajtow 0x04||X||Y */
+export function pubToAddress(pubUncompressed) {
+  if (pubUncompressed.length !== 65 || pubUncompressed[0] !== 0x04) {
+    throw new Error('oczekiwano 65-bajtowego klucza nieskompresowanego (0x04||X||Y)');
+  }
+  const lower = bytesToHex(keccak_256(pubUncompressed.subarray(1)).subarray(12));
+  const h = bytesToHex(keccak_256(enc.encode(lower)));
+  let out = '0x';
+  for (let i = 0; i < 40; i++) {
+    out += parseInt(h[i], 16) >= 8 ? lower[i].toUpperCase() : lower[i];
+  }
+  return out;
+}
+
+export function addressFromSecret(sk) {
+  return pubToAddress(secp256k1.getPublicKey(sk, false)); // false = nieskompresowany
+}
+
+/** Zwraca podpis w formacie Ethereum: r(32) || s(32) || v(1), v = 27 + recid */
+export function signPersonal(msg, sk) {
+  const digest = hashPersonalMessage(msg);
+  const rec = secp256k1.sign(digest, sk, { prehash: false, format: 'recovered' });
+  // noble: rec = recid || r || s
+  const recid = rec[0];
+  if (recid > 1) throw new Error('recid 2/3 (r >= n): praktycznie niemozliwe, Ethereum tego nie obsluguje');
+  return concatBytes(rec.subarray(1), Uint8Array.of(27 + recid));
+}
+
+/** Odwrotnosc: z podpisu Ethereum (65 B) odzyskuje adres */
+export function recoverPersonal(msg, ethSig) {
+  if (ethSig.length !== 65) throw new Error('podpis musi miec 65 bajtow');
+  let v = ethSig[64];
+  if (v >= 27) v -= 27; // akceptujemy 27/28 i 0/1
+  if (v !== 0 && v !== 1) throw new Error('nieobslugiwane v: ' + ethSig[64]);
+  const nobleRec = concatBytes(Uint8Array.of(v), ethSig.subarray(0, 64));
+  const pub33 = secp256k1.recoverPublicKey(nobleRec, hashPersonalMessage(msg), { prehash: false });
+  // recoverPublicKey zwraca klucz skompresowany; adres wymaga X||Y
+  const pub65 = secp256k1.Point.fromBytes(pub33).toBytes(false);
+  return pubToAddress(pub65);
+}
+
+// ---------------- self-test ----------------
+const sk = hexToBytes('11'.repeat(32)); // klucz TYLKO testowy
+const addr = addressFromSecret(sk);
+const sig = signPersonal('hello', sk);
+
+assert.equal(bytesToHex(hashPersonalMessage('hello')),
+  '50b2c43fd39106bafbba0da34fc430e1f91e3c96ea2acee2bc34119f92b37750');
+assert.equal(addr, '0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A');
+assert.equal(bytesToHex(sig),
+  '9208d5f86a1f5d9c1908dbb42969925675ceb388616fc5b186c248e4967a03e0' +
+  '2e9d28a1adcb8cce60ebcef9756dee20522a2987afea3055f4edd8380d425f89' + '1b');
+assert.equal(recoverPersonal('hello', sig), addr);
+
+// regresja: TWOJ stary kod (prehash domyslny) daje podpis innego skrotu
+const wrong = secp256k1.sign(hashPersonalMessage('hello'), sk, { format: 'recovered' });
+assert.ok(!equalBytes(wrong.subarray(1), sig.subarray(0, 64)));
+
+// adres klucza = 1 to znany wektor
+const one = new Uint8Array(32); one[31] = 1;
+assert.equal(addressFromSecret(one), '0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf');
+
+console.log('address  ', addr);
+console.log('signature', '0x' + bytesToHex(sig));
+console.log('OK');
+```
+
+## Weryfikacja
+```
+npm i @noble/curves@2 @noble/hashes@2
+node eth-personal-sign.mjs
+```
+Oczekiwany wynik:
+```
+address   0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A
+signature 0x9208d5f86a1f5d9c1908dbb42969925675ceb388616fc5b186c248e4967a03e02e9d28a1adcb8cce60ebcef9756dee20522a2987afea3055f4edd8380d425f891b
+OK
+```
+- `50b2c43f...7750` to znany `hashMessage("hello")` (ten sam daje ethers v6).
+- `0x7E5F4552...5Bdf` to adres klucza prywatnego `1`, standardowy wektor.
+- Podpis jest deterministyczny (RFC 6979, bez `extraEntropy`), wiec ta sama wartosc wyjdzie z ethers v6 `new Wallet('0x' + '11'.repeat(32)).signMessage('hello')`. Mozesz to sprawdzic krzyzowo, jesli masz ethers w projekcie.
+- Wartosci oczekiwane zostaly policzone niezaleznie od noble (osobna implementacja secp256k1 + keccak + RFC 6979).
+
+## Pulapki
+- **`prehash` w `verify` i `recoverPublicKey` tez jest domyslnie `true`.** Jesli podpisujesz z `prehash: false`, to weryfikujesz i odzyskujesz tez z `prehash: false`. Inaczej `verify` zwroci `false`, a `recoverPublicKey` zwroci obcy klucz bez zadnego bledu.
+- **`verify` w v2 nie przyjmuje obiektu `Signature`**, tylko `Uint8Array` (`'verify expects Uint8Array signature, use sig.toBytes()'`). Jesli weryfikujesz format `recovered`, podaj `{ format: 'recovered', prehash: false }`. Noble sprawdzi wtedy tez, czy `recid` pasuje do `R`.
+- **v = 27/28 vs 0/1 vs EIP-155.** personal_sign i `ecrecover` uzywaja 27/28. W surowych transakcjach typu 2 (EIP-1559) pole nazywa sie `yParity` i ma 0/1. W legacy tx z EIP-155 `v = chainId*2 + 35 + recid`. Nie mieszaj tych kodowan.
+- **Dlugosc w prefiksie to liczba BAJTOW** po UTF-8, nie `string.length` z JS. Dla "zażółć" `'zażółć'.length === 6`, a bajtow jest 10. Dlatego koduje najpierw, a potem biore `m.length` z `Uint8Array`.
+- **Hex stringi sa w v2 zakazane** jako klucze i podpisy ("Most methods now only accept Uint8Array"). Zawsze `hexToBytes`. `Point.fromHex` przyjmuje TYLKO string, a `Point.fromBytes` TYLKO bajty.
+- **Import bez `.js`** (`@noble/curves/secp256k1`) w v2 konczy sie bledem rozwiazywania modulu. Pakiet jest ESM-only i wymaga node >= 20.19.
+- `recid` 2/3 (gdy `R.x >= n`) teoretycznie istnieje, ale prawdopodobienstwo jest rzedu 2^-128. Ethereum go nie obsluguje, wiec rzucam blad zamiast cicho uciac.
+<<<KONIEC>>>
+
+<<<LEKCJA>>>
+<<<USER>>>
+testy bip340 mi flakują. biore wektor 0 z bip-0340/test-vectors.csv (seckey ...03, aux_rand 00..00, msg 00..00) i schnorr.sign z @noble/curves daje mi za kazdym razem INNY podpis niz w csv. a jak probuje zweryfikowac podpis z csv to schnorr.verify rzuca wyjatek zamiast zwrocic true/false:
+
+```js
+import { secp256k1, schnorr } from '@noble/curves/secp256k1.js';
+import { hexToBytes, bytesToHex } from '@noble/curves/utils.js';
+
+const sk = hexToBytes('0000000000000000000000000000000000000000000000000000000000000003');
+const msg = new Uint8Array(32);
+const sig = schnorr.sign(msg, sk);
+console.log(bytesToHex(sig)); // co run inny
+
+const pub = secp256k1.getPublicKey(sk);
+console.log(schnorr.verify(hexToBytes('E907831F80848D1069A5371B402410364BDF1C5F8307B0084C55F1CE2DCA821525F66A4A85EA8B71E482A74F382D2CE5EBEEE8FDB2172F477DF4900D310536C0'), msg, pub));
+```
+<<<ASSISTANT>>>
+## Zrozumienie
+To dwa niezalezne problemy i oba wynikaja z roznic miedzy BIP340 a ECDSA:
+
+1. **`schnorr.sign` jest domyslnie randomizowany.** Sygnatura w zrodle to `schnorrSign(message, secretKey, auxRand = randomBytes(32))`. BIP340 celowo miesza 32 bajty `aux_rand` do nonce (`t = d XOR hash_aux(a)`, potem `rand = hash_nonce(t || P || m)`), zeby utrudnic ataki fault/side-channel. Jesli nie podasz `aux_rand`, noble bierze losowe bajty z CSPRNG, wiec kazdy podpis jest inny. Wszystkie sa jednak POPRAWNE. Wektory testowe podaja konkretne `aux_rand`, dlatego musisz je przekazac jako trzeci argument.
+2. **Klucz publiczny BIP340 ma 32 bajty (x-only), a nie 33.** `secp256k1.getPublicKey()` zwraca 33 bajty (`02/03 || x`). `schnorrVerify` sprawdza dlugosc przez `abytes(publicKey, 32, 'publicKey')` jeszcze PRZED blokiem `try`, wiec zla dlugosc konczy sie wyjatkiem, a nie `false`. Ten podzial jest celowy: zly typ danych to blad programisty (wyjatek), a zly podpis to normalny wynik (`false`). Poprawny klucz daje `schnorr.getPublicKey(sk)`.
+
+## Plan
+1. Do testow wektorowych podawac `auxRand` z CSV; w produkcji zostawic domyslny los.
+2. Klucz publiczny brac z `schnorr.getPublicKey` (32 B). Jesli masz tylko klucz 33 B, x-only to `pub33.slice(1)`.
+3. Napisac maly runner, ktory odpala wiersze z `test-vectors.csv` i rozroznia wiersze "tylko verify" (brak seckey) od "sign + verify".
+4. Dorzucic test regresyjny, ze `verify` z kluczem 33 B rzuca wyjatek, a z uszkodzonym podpisem zwraca `false`.
+
+**Dlaczego tak, a nie inaczej:**
+- **Nie wylaczamy randomizacji w produkcji.** Mozna podac `new Uint8Array(32)` wszedzie i miec deterministyczne podpisy. BIP340 dopuszcza to jako fallback, ale zaleca swiezy los: deterministyczny nonce przy ataku fault injection (np. na HW wallecie) moze wyciec klucz. Determinizm jest potrzebny tylko w testach.
+- **`pub33.slice(1)` dziala niezaleznie od parzystosci.** x-only to po prostu wspolrzedna x. BIP340 zawsze interpretuje ja jako punkt z PARZYSTYM y (`lift_x`). Jesli Twoj prawdziwy punkt ma y nieparzyste (prefiks `03`), to podpisujacy musi uzyc zanegowanego klucza `n - d`. Noble robi to sam w `schnorrGetExtPubKey`: `scalar = hasEven(y) ? d : Fn.neg(d)`. Dlatego do `schnorr.sign` podajesz zawsze ORYGINALNY sekret, a negacje zostawiasz bibliotece.
+- **Wektor 0 jako kotwica.** `sk=3`, `aux=0`, `msg=0` jest w kazdej implementacji BIP340. Jesli ten przechodzi, masz pewnosc, ze tagged hashe (`BIP0340/aux`, `BIP0340/nonce`, `BIP0340/challenge`) i kolejnosc argumentow sa dobre.
+
+## Rozwiazanie
+```js
+// bip340-vectors.mjs
+// node >= 20.19, npm i @noble/curves@2
+import { secp256k1, schnorr } from '@noble/curves/secp256k1.js';
+import { hexToBytes, bytesToHex } from '@noble/curves/utils.js';
+import { readFileSync, existsSync } from 'node:fs';
+import assert from 'node:assert/strict';
+
+const up = (u8) => bytesToHex(u8).toUpperCase();
+
+// --- 1. wektor 0 na sztywno (z BIP-0340 test-vectors.csv) ---
+const V0 = {
+  sk: '0000000000000000000000000000000000000000000000000000000000000003',
+  pk: 'F9308A019258C31049344F85F89D5229B531C845836F99B08601F113BCE036F9',
+  aux: '0000000000000000000000000000000000000000000000000000000000000000',
+  msg: '0000000000000000000000000000000000000000000000000000000000000000',
+  sig: 'E907831F80848D1069A5371B402410364BDF1C5F8307B0084C55F1CE2DCA821525F66A4A85EA8B71E482A74F382D2CE5EBEEE8FDB2172F477DF4900D310536C0',
+};
+
+const sk = hexToBytes(V0.sk);
+const pkX = schnorr.getPublicKey(sk); // 32 bajty x-only
+assert.equal(up(pkX), V0.pk);
+assert.equal(up(secp256k1.getPublicKey(sk).slice(1)), V0.pk); // to samo x
+
+const sig = schnorr.sign(hexToBytes(V0.msg), sk, hexToBytes(V0.aux));
+assert.equal(up(sig), V0.sig);
+assert.equal(schnorr.verify(sig, hexToBytes(V0.msg), pkX), true);
+
+// --- 2. bez auxRand: podpisy rozne, ale oba poprawne ---
+const r1 = schnorr.sign(hexToBytes(V0.msg), sk);
+const r2 = schnorr.sign(hexToBytes(V0.msg), sk);
+assert.notEqual(bytesToHex(r1), bytesToHex(r2));
+assert.ok(schnorr.verify(r1, hexToBytes(V0.msg), pkX));
+assert.ok(schnorr.verify(r2, hexToBytes(V0.msg), pkX));
+
+// --- 3. rozroznienie: zly TYP -> wyjatek, zly PODPIS -> false ---
+assert.throws(() => schnorr.verify(sig, hexToBytes(V0.msg), secp256k1.getPublicKey(sk)));
+const bad = sig.slice(); bad[63] ^= 1;
+assert.equal(schnorr.verify(bad, hexToBytes(V0.msg), pkX), false);
+
+// --- 4. opcjonalnie: pelny CSV z repo bitcoin/bips ---
+// kolumny: index,secret key,public key,aux_rand,message,signature,verification result,comment
+const CSV = process.argv[2];
+if (CSV && existsSync(CSV)) {
+  const rows = readFileSync(CSV, 'utf8').trim().split(/\r?\n/).slice(1);
+  let ok = 0;
+  for (const line of rows) {
+    const [idx, skHex, pkHex, auxHex, msgHex, sigHex, res] = line.split(',');
+    const expected = res === 'TRUE';
+    const m = hexToBytes(msgHex); // msg moze byc pusty lub dluzszy niz 32 B
+    if (skHex) {
+      const s = schnorr.sign(m, hexToBytes(skHex), hexToBytes(auxHex));
+      assert.equal(up(s), sigHex, `sign #${idx}`);
+    }
+    let got;
+    try {
+      got = schnorr.verify(hexToBytes(sigHex), m, hexToBytes(pkHex));
+    } catch {
+      got = false; // np. pubkey spoza ciala: CSV oczekuje FALSE
+    }
+    assert.equal(got, expected, `verify #${idx}`);
+    ok++;
+  }
+  console.log(`CSV: ${ok}/${rows.length} wierszy OK`);
+}
+console.log('vector 0 OK');
+```
+
+## Weryfikacja
+```
+node bip340-vectors.mjs
+# z pelnym CSV:
+curl -O https://raw.githubusercontent.com/bitcoin/bips/master/bip-0340/test-vectors.csv
+node bip340-vectors.mjs test-vectors.csv
+```
+Oczekiwany wynik bez CSV: `vector 0 OK`. Z CSV dodatkowo `CSV: N/N wierszy OK`; N zalezy od wersji pliku (nowsze maja wektory z wiadomosciami innej dlugosci niz 32 B).
+
+Wartosc `E907831F...0536C0` dla wektora 0 zostala dodatkowo potwierdzona niezalezna implementacja BIP340 (wlasne tagged hashe + arytmetyka krzywej), nie tylko przepisana z CSV.
+
+## Pulapki
+- **`try/catch` przy `verify` w runnerze jest potrzebny.** Kilka wektorow w CSV ma klucz publiczny, ktory nie jest punktem na krzywej albo ma `x >= p`. W noble `lift_x` jest wolany wewnatrz `try` i zwraca `false`, ale zla DLUGOSC rzuca juz przed `try`. Runner traktuje wyjatek jak `FALSE`, tak jak robi to specyfikacja.
+- **Kolejnosc argumentow** to `sign(message, secretKey, auxRand)` i `verify(signature, message, publicKey)`. W ECDSA noble jest tak samo. W bitcoinjs/tiny-secp256k1 jest `signSchnorr(hash, privateKey, extraEntropy)` i `verifySchnorr(hash, publicKey, signature)`, wiec przy migracji latwo zamienic podpis z kluczem.
+- **Schnorr nie hashuje wiadomosci.** W przeciwienstwie do ECDSA w v2 nie ma tu `prehash`. W Taproot `msg` to gotowy 32-bajtowy sighash BIP341 i podajesz go bez zmian.
+- **x-only gubi parzystosc.** Z 32 bajtow nie odtworzysz klucza 33 B jednoznacznie. Jesli gdzies (np. MuSig2, ECDH) potrzebujesz pelnego punktu, przechowuj 33 B. MuSig2 nie ma w noble-curves; README odsyla do scure-btc-signer.
+- **Na node < 20.19** sam import noble v2 sie wywali (ESM-only). Wtedy to nie jest blad testu.
+<<<KONIEC>>>
+
+<<<LEKCJA>>>
+<<<USER>>>
+need a minimal taproot (BIP86, key-path only) helper on top of @noble/curves v2, no bitcoinjs. given internal x-only pubkey -> output key + scriptPubKey, and given the internal secret -> tweaked secret i can feed into schnorr.sign so the sig verifies against the output key. pls verify against the official bip86 vector (internal key cc8a4bc6...)
+<<<ASSISTANT>>>
+## Zrozumienie
+BIP86 to Taproot bez drzewa skryptow. Output key `Q = P + t*G`, gdzie `P = lift_x(internal_x)`, a `t = int(hash_TapTweak(P_x))`. Merkle root jest pusty, wiec do tagged hasha idzie samo `P_x`. Wydanie key-path podpisuje sie kluczem `d' = d_even + t (mod n)`, gdzie `d_even` to sekret wewnetrzny zanegowany, jesli `d*G` ma nieparzyste y.
+
+Wszystko potrzebne jest w API, ktore noble eksportuje w `schnorr.utils` i `Point`:
+- `schnorr.utils.taggedHash(tag, ...messages)`: tagged hash BIP340/341,
+- `schnorr.utils.lift_x(x: bigint)`: punkt z parzystym y,
+- `schnorr.utils.pointToBytes(point)`: x-only (32 B),
+- `Point.BASE.multiply`, `Point.add`, `Point.Fn` (arytmetyka mod n).
+
+To jest dokladnie to, co robi wewnetrzna funkcja `tweak()` w `secp256k1.ts` dla `schnorr_FROST` (`taggedHash('TapTweak', x, merkleRoot)` + sprawdzenie `Fn.isValid(t)`). Tamta funkcja nie jest jednak eksportowana, wiec skladamy ja sami z publicznych klockow.
+
+## Plan
+1. `tapTweak(internalX, merkleRoot?)`: liczy `t`; brak merkleRoot oznacza BIP86.
+2. `taprootOutputKey(internalX)`: zwraca `{ outputKey, parity, scriptPubKey }`. Parzystosc przyda sie pozniej do control block przy script-path.
+3. `tweakSecret(sk)`: zwraca 32 B tweaked secret.
+4. Testy: oficjalny wektor BIP86 (`m/86'/0'/0'/0/0` z mnemonika "abandon ... about") oraz round-trip `sign(tweakedSecret)` i `verify(outputKey)`.
+
+**Dlaczego tak, a nie inaczej:**
+- **Negacja `d` przed dodaniem tweaku, a nie po.** BIP341 definiuje `Q = lift_x(P_x) + t*G`. `lift_x` zawsze bierze parzyste y, wiec jesli Twoje prawdziwe `d*G` ma y nieparzyste, to punkt `P` ze wzoru odpowiada sekretowi `n - d`. Dodanie `t` do nienegowanego `d` dalo by sekret do punktu `-P + t*G`, a nie do `Q`. To najczestszy blad przy recznej implementacji: podpis nie weryfikuje sie dla mniej wiecej polowy kluczy, co wyglada na "losowy" blad.
+- **Wyniku `tweakSecret` NIE negujemy drugi raz.** `schnorr.sign` sam sprawdza parzystosc `d'*G = Q` i neguje `d'`, jesli trzeba (`schnorrGetExtPubKey`). Gdybysmy zrobili to recznie, podwojna negacja by sie zniosla, a podpis bylby zly.
+- **`t` musi byc < n.** BIP341 kaze zakonczyc bledem, jesli `t >= n`. Noble robi tak samo w swoim `tweak()` (`'invalid TapTweak hash'`). Prawdopodobienstwo to ~2^-128, ale sprawdzenie nic nie kosztuje i chroni przed cichym `mod n`.
+- **Bez bitcoinjs do adresu.** Noble nie ma bech32m. Zwracam `scriptPubKey = OP_1 OP_PUSHBYTES_32 <Q>` (`5120...`), bo to jest to, co faktycznie trafia do transakcji. Adres to tylko jego tekstowe kodowanie; w Pulapkach podaje oczekiwany adres do porownania.
+
+## Rozwiazanie
+```js
+// taproot-bip86.mjs
+// node >= 20.19, npm i @noble/curves@2
+import { schnorr } from '@noble/curves/secp256k1.js';
+import { bytesToHex, hexToBytes, bytesToNumberBE, concatBytes } from '@noble/curves/utils.js';
+import assert from 'node:assert/strict';
+
+const { Point } = schnorr;
+const Fn = Point.Fn; // cialo skalarow mod n
+
+/** t = int(hash_TapTweak(P_x || merkleRoot?)), BIP341 */
+export function tapTweak(internalX, merkleRoot) {
+  if (internalX.length !== 32) throw new Error('internal key musi byc x-only (32 B)');
+  const parts = merkleRoot === undefined ? [internalX] : [internalX, merkleRoot];
+  const t = bytesToNumberBE(schnorr.utils.taggedHash('TapTweak', ...parts));
+  if (t >= Fn.ORDER) throw new Error('TapTweak >= n: klucz nieuzywalny (BIP341)');
+  return t;
+}
+
+/** Q = lift_x(P_x) + t*G */
+export function taprootOutputKey(internalX, merkleRoot) {
+  const P = schnorr.utils.lift_x(bytesToNumberBE(internalX)); // rzuca, jesli x nie na krzywej
+  const t = tapTweak(internalX, merkleRoot);
+  const Q = t === 0n ? P : P.add(Point.BASE.multiply(t));
+  if (Q.is0()) throw new Error('output key = punkt w nieskonczonosci');
+  const outputKey = schnorr.utils.pointToBytes(Q); // x-only
+  const parity = Number(Q.toAffine().y & 1n); // potrzebne do control block (script path)
+  const scriptPubKey = concatBytes(Uint8Array.of(0x51, 0x20), outputKey); // OP_1 PUSH32 Q
+  return { outputKey, parity, scriptPubKey };
+}
+
+/** d' = (d_even + t) mod n. Wynik podajesz do schnorr.sign BEZ zadnych dalszych zmian. */
+export function tweakSecret(secretKey, merkleRoot) {
+  const d0 = Fn.fromBytes(secretKey); // waliduje zakres
+  if (Fn.is0(d0)) throw new Error('sekret = 0');
+  const P = Point.BASE.multiply(d0);
+  const d = (P.toAffine().y & 1n) === 0n ? d0 : Fn.neg(d0); // wyrownanie do lift_x
+  const t = tapTweak(schnorr.utils.pointToBytes(P), merkleRoot);
+  const dt = Fn.add(d, t);
+  if (Fn.is0(dt)) throw new Error('tweaked secret = 0');
+  return Fn.toBytes(dt);
+}
+
+// ---------------- testy ----------------
+// 1) Oficjalny wektor BIP86: m/86'/0'/0'/0/0, mnemonic "abandon x11 about"
+const internal = hexToBytes('cc8a4bc64d897bddc5fbc2f670f7a8ba0b386779106cf1223c6fc5d7cd6fc115');
+const out = taprootOutputKey(internal);
+assert.equal(bytesToHex(out.outputKey),
+  'a60869f0dbcf1dc659c9cecbaf8050135ea9e8cdc487053f1dc6880949dc684c');
+assert.equal(bytesToHex(out.scriptPubKey),
+  '5120a60869f0dbcf1dc659c9cecbaf8050135ea9e8cdc487053f1dc6880949dc684c');
+assert.equal(out.parity, 1);
+
+// 2) Round-trip key-path na kluczu testowym 0x11..11 (jego d*G ma NIEPARZYSTE y,
+//    wiec test obejmuje galaz z negacja)
+const sk = hexToBytes('11'.repeat(32));
+const internalX = schnorr.getPublicKey(sk);
+assert.equal(bytesToHex(internalX), '4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa');
+const { outputKey } = taprootOutputKey(internalX);
+const skTweaked = tweakSecret(sk);
+assert.equal(bytesToHex(schnorr.getPublicKey(skTweaked)), bytesToHex(outputKey)); // d'*G == Q
+assert.equal(bytesToHex(outputKey), '2a64b1ee3375f3bb4b367b8cb8384a47f73cf231717f827c6c6fbbf5aecf0c36');
+
+const sighash = new Uint8Array(32).fill(0x42); // w realu: sighash BIP341 z PSBT
+const aux = new Uint8Array(32);                // w realu: losowe (domyslne)
+const sig = schnorr.sign(sighash, skTweaked, aux);
+assert.equal(bytesToHex(sig),
+  '3b2817fadd5a7d0e801c2b314ef2817524fe4fab21058d8966fd4cf35f304d7e' +
+  '0a83d8a7ccce017ed59560567161ed650d10b797fa7cbaaf2ad1077f70d379cd');
+assert.ok(schnorr.verify(sig, sighash, outputKey));
+// podpis NIEtweakowanym kluczem NIE przechodzi na output key
+assert.equal(schnorr.verify(schnorr.sign(sighash, sk, aux), sighash, outputKey), false);
+
+console.log('output key  ', bytesToHex(out.outputKey));
+console.log('scriptPubKey', bytesToHex(out.scriptPubKey));
+console.log('OK');
+```
+
+## Weryfikacja
+```
+node taproot-bip86.mjs
+```
+Oczekiwany wynik:
+```
+output key   a60869f0dbcf1dc659c9cecbaf8050135ea9e8cdc487053f1dc6880949dc684c
+scriptPubKey 5120a60869f0dbcf1dc659c9cecbaf8050135ea9e8cdc487053f1dc6880949dc684c
+OK
+```
+Ten output key koduje sie (bech32m, HRP `bc`, witness v1) do `bc1p5cyxnuxmeuwuvkwfem96lqzszd02n6xdcjrs20cac6yqjjwudpxqkedrcr`, czyli dokladnie adresu z wektora BIP86. Dla HRP `tb` (testnet/signet) wychodzi `tb1p5cyxnuxmeuwuvkwfem96lqzszd02n6xdcjrs20cac6yqjjwudpxqp3mvzv`. Wszystkie wartosci (output key, parzystosc, tweaked podpis) zostaly policzone tez niezalezna implementacja BIP340/341.
+
+## Pulapki
+- **Adres to bech32m, nie bech32.** Witness v1 uzywa stalej bech32m (BIP350). Bech32 z v0 da adres, ktory portfele odrzuca. Noble nie ma enkodera; uzyj `@scure/base` (`bech32m`) albo `bitcoinjs-lib` `payments.p2tr`. Ich API nie ma w tej paczce, wiec zweryfikuj je w dokumentacji tych bibliotek.
+- **`lift_x` przyjmuje bigint, nie bajty.** Sygnatura z kodu to `lift_x(x: bigint)`, stad `bytesToNumberBE`. Podanie `Uint8Array` skonczy sie bledem z `Fp.isValidNot0`.
+- **Script path:** `merkleRoot` to 32 B korzen TapTree. Ta sama `tapTweak(internalX, merkleRoot)` dziala, ale BIP86 zaklada brak drzewa. Jesli w PSBT jest `tapMerkleRoot`, a Ty liczysz bez niego, to podpis bedzie poprawny dla innego Q, a wezel odrzuci go jako `Invalid Schnorr signature`.
+- **BIP86 zaleca brak drzewa nawet wtedy, gdy masz tylko key-path.** Gdyby internal key byl "golym" kluczem bez tweaku, ktos moglby twierdzic, ze ukryl w nim drzewo skryptow. Pusty tweak to zobowiazanie "nie ma skryptow".
+- **Sighash dla Taproot to BIP341 `SigMsg`** (epoch 0x00 + tagged hash `TapSighash`), a nie double-sha256 jak w segwit v0. Tutaj podajemy go jako gotowe 32 B; liczenie go to zadanie biblioteki od transakcji (PSBT).
+- **auxRand w produkcji zostaw domyslny (losowy).** Zera sa tu tylko po to, zeby test byl deterministyczny.
+<<<KONIEC>>>
+
+<<<LEKCJA>>>
+<<<USER>>>
+robie szyfrowanie wiadomosci miedzy userami: frontend ma @noble/curves 2.x, backend node z wbudowanym crypto.createECDH('secp256k1'). oba robia sha256(shared) i z tego klucz AES. problem: klucze AES sie roznia, deszyfrowanie pada (bad decrypt). sprawdzilem ze klucze publiczne sa te same. dlugosc shared tez inna: noble 33 bajty, node 32. co jest grane i jak to ujednolicic?
+
+```js
+// frontend
+const shared = secp256k1.getSharedSecret(mySk, theirPub);
+const aesKey = sha256(shared);
+```
+```js
+// backend
+const ecdh = crypto.createECDH('secp256k1'); ecdh.setPrivateKey(sk);
+const shared = ecdh.computeSecret(theirPub);
+const aesKey = crypto.createHash('sha256').update(shared).digest();
+```
+<<<ASSISTANT>>>
+## Zrozumienie
+Matematycznie obie strony licza ten sam punkt `S = a*B = b*A`. Roznia sie tylko KODOWANIEM tego punktu:
+
+- **noble** `getSharedSecret(secretKeyA, publicKeyB, isCompressed = true)` zwraca `b.multiply(s).toBytes(isCompressed)`, czyli caly punkt w formacie SEC1 skompresowanym: `02|03 || x`, 33 bajty. W komentarzu w kodzie jest to opisane jako celowe: z samego `x_P` nie odzyskasz parzystosci. README dodaje: "Include y-parity bytes: use `key.slice(1)` to strip it" oraz "Are not hashed: use hashing or KDF on top".
+- **Node/OpenSSL** `computeSecret` zwraca samo `x` (32 B), tak jak klasyczne ECDH z SEC1/NIST.
+
+`sha256(02||x) != sha256(x)`, wiec masz rozne klucze AES z tego samego sekretu.
+
+Jest jeszcze trzeci popularny wariant, o ktorym warto wiedziec, bo pojawi sie przy C/Rust/Pythonie (coincurve): **libsecp256k1 `secp256k1_ecdh`** z domyslna funkcja hashujaca zwraca `sha256((0x02 | parzystosc_y) || x)`. To jest dokladnie `sha256` z 33 bajtow noble, czyli inny wynik niz Twoj backend.
+
+## Plan
+1. Ustalic JEDEN kanoniczny format wejscia do KDF: tylko `x` (32 B). Jest najbardziej przenosny, bo daje go OpenSSL, WebCrypto (`deriveBits`), Go i wiekszosc bibliotek.
+2. Na froncie: `getSharedSecret(...).slice(1)`.
+3. Zamiast golego `sha256` uzyc HKDF z solą i `info` zawierajacym kontekst (oba klucze publiczne), zeby z jednej pary kluczy wyprowadzic rozne klucze do roznych celow.
+4. Walidowac klucz publiczny drugiej strony przed ECDH.
+5. Test krzyzowy noble vs Node na stalych kluczach testowych.
+
+**Dlaczego tak, a nie inaczej:**
+- **Dlaczego `x`, a nie 33 B.** Mozna by kazac backendowi doklejac prefiks parzystosci, ale Node go nie zwraca: trzeba by policzyc punkt drugi raz. `x` to najmniejszy wspolny mianownik. Parzystosc nie wnosi entropii, ktora mialaby znaczenie dla klucza symetrycznego.
+- **Dlaczego HKDF, a nie `sha256(x)`.** Samo `sha256` dziala, ale nie ma separacji domen. Ten sam sekret ECDH uzyty do szyfrowania i do MAC (albo w dwoch aplikacjach) da ten sam klucz. HKDF z `info` (wersja protokolu + oba pubkeye) wiaze klucz z kontekstem. To tez blokuje proste ataki typu "podmien klucz publiczny jednej strony".
+- **Dlaczego walidacja pubkeya.** Noble w `getSharedSecret` robi `Point.fromBytes(publicKeyB)` (sprawdza, czy punkt jest na krzywej) i odrzuca punkt w nieskonczonosci. Jawne `isValidPublicKey` daje jednak czytelny blad na granicy API, zanim cokolwiek pojdzie dalej. To obrona przed atakami invalid-curve, gdy kod kiedys trafi na inna biblioteke.
+- **HKDF z `node:crypto` w tescie.** Paczka noble-curves nie zawiera `@noble/hashes/hkdf`, wiec w kodzie dowodowym uzywam `hkdfSync` z Node. Na froncie zamien to na HKDF z `@noble/hashes` albo WebCrypto, z tymi samymi parametrami (sha256, salt, info, 32 B).
+
+## Rozwiazanie
+```js
+// ecdh-interop.mjs
+// node >= 20.19, npm i @noble/curves@2
+import { secp256k1 } from '@noble/curves/secp256k1.js';
+import { bytesToHex, hexToBytes, concatBytes } from '@noble/curves/utils.js';
+import { createECDH, createHash, hkdfSync } from 'node:crypto';
+import assert from 'node:assert/strict';
+
+const enc = new TextEncoder();
+
+/** Wspolny, przenosny sekret: TYLKO x (32 B). */
+export function sharedX_noble(mySecret, theirPub) {
+  if (!secp256k1.utils.isValidPublicKey(theirPub)) throw new Error('niepoprawny klucz publiczny');
+  return secp256k1.getSharedSecret(mySecret, theirPub).slice(1); // usuwamy 02/03
+}
+
+export function sharedX_node(mySecret, theirPub) {
+  const e = createECDH('secp256k1');
+  e.setPrivateKey(mySecret);
+  return new Uint8Array(e.computeSecret(theirPub)); // OpenSSL: juz samo x
+}
+
+/** Klucz AES-256 zwiazany z kontekstem: kolejnosc pubkeyow kanoniczna (sortowana). */
+export function deriveAesKey(sharedX, pubA, pubB, salt = enc.encode('myapp-ecdh-salt-v1')) {
+  const [p1, p2] = bytesToHex(pubA) < bytesToHex(pubB) ? [pubA, pubB] : [pubB, pubA];
+  const info = concatBytes(enc.encode('myapp/msg-encryption/v1'), p1, p2);
+  return new Uint8Array(hkdfSync('sha256', sharedX, salt, info, 32));
+}
+
+// ---------------- test krzyzowy ----------------
+const aSk = hexToBytes('11'.repeat(32)); // klucze TYLKO testowe
+const bSk = hexToBytes('22'.repeat(32));
+const aPub = secp256k1.getPublicKey(aSk); // 33 B
+const bPub = secp256k1.getPublicKey(bSk);
+
+const raw = secp256k1.getSharedSecret(aSk, bPub);
+assert.equal(bytesToHex(raw), '0277e0510d5042e2f5e9e59c977b81eeed590cf7d20c1c51da451a8eaa9fdc45ff');
+
+const xFront = sharedX_noble(aSk, bPub);    // frontend (Alice)
+const xBack = sharedX_node(bSk, aPub);      // backend (Bob) - Node przyjmuje tez 33 B
+assert.equal(bytesToHex(xFront), bytesToHex(xBack));
+assert.equal(bytesToHex(xBack), '77e0510d5042e2f5e9e59c977b81eeed590cf7d20c1c51da451a8eaa9fdc45ff');
+
+// diagnoza Twojego buga: sha256 z roznych kodowan
+const sha = (u8) => createHash('sha256').update(u8).digest('hex');
+assert.notEqual(sha(raw), sha(xBack));
+// sha256(33 B noble) == domyslne secp256k1_ecdh z libsecp256k1
+assert.equal(sha(raw), 'b36b6d195982c5be874d6d542dc268234379e1ae4ff1709402135b7de5cf0766');
+
+const kA = deriveAesKey(xFront, aPub, bPub);
+const kB = deriveAesKey(xBack, bPub, aPub); // kolejnosc argumentow bez znaczenia
+assert.equal(bytesToHex(kA), bytesToHex(kB));
+
+// zly pubkey -> czytelny blad zamiast dziwnego wyniku
+const bogus = Uint8Array.from(bPub); bogus[0] = 0x05;
+assert.throws(() => sharedX_noble(aSk, bogus), /niepoprawny klucz/);
+
+console.log('shared x', bytesToHex(xFront));
+console.log('aes key ', bytesToHex(kA));
+console.log('OK');
+```
+
+## Weryfikacja
+```
+node ecdh-interop.mjs
+```
+Oczekiwany wynik (dwie pierwsze linie stale; `aes key` zalezy od Twojego salt/info, wiec sprawdzamy tylko rownosc obu stron):
+```
+shared x 77e0510d5042e2f5e9e59c977b81eeed590cf7d20c1c51da451a8eaa9fdc45ff
+aes key  <64 znaki hex, takie samo po obu stronach>
+OK
+```
+Wartosc `77e0510d...45ff` zostala potwierdzona na wbudowanym OpenSSL w node (`createECDH('secp256k1')` z kluczami `0x11..`/`0x22..`) i osobna implementacja arytmetyki krzywej.
+
+## Pulapki
+- **Kolejnosc argumentow** w noble: `getSharedSecret(MOJ_sekret, ICH_pubkey)`. Noble probuje wykryc pomylke (`'first arg must be private key'`), ale tylko heurystycznie, po dlugosci. Dla 33-bajtowych danych w obu argumentach nie zgadnie.
+- **`isCompressed = false`** daje 65 B (`04||x||y`). Wtedy `slice(1)` da `x||y` (64 B), a nie `x`. Do wspolnego formatu zawsze uzywaj trybu skompresowanego i `slice(1)`, albo jawnie `slice(1, 33)`.
+- **ECIES z gotowych bibliotek** (eciesjs, eth-crypto, Ethereum devp2p) maja WLASNE KDF-y i formaty, np. z dolaczonym efemerycznym kluczem 65 B albo z concat-KDF z NIST SP 800-56. Nie zakladaj zgodnosci tylko dlatego, ze "tez sha256". Porownaj na stalym wektorze, tak jak w tescie wyzej.
+- **Sekret ECDH nie jest kluczem.** Nie uzywaj `x` bezposrednio jako klucza AES. Rozklad bitow `x` nie jest jednorodny, a brak KDF to brak separacji domen.
+- **WebCrypto w przegladarce nie obsluguje secp256k1** (tylko P-256/384/521 i X25519). Dlatego na froncie jest noble. Jesli mozesz wybrac krzywa od zera, X25519 (`x25519.getSharedSecret` z `@noble/curves/ed25519.js`) zwraca 32 B bez problemu z parzystoscia.
+- Uwierzytelnianie: samo ECDH na kluczach statycznych nie daje forward secrecy. Do wiadomosci uzywa sie efemerycznego klucza nadawcy + statycznego odbiorcy, a nadawce uwierzytelnia sie podpisem.
+<<<KONIEC>>>
+
+<<<LEKCJA>>>
+<<<USER>>>
+weryfikuje stare podpisy z bitcoina (legacy p2pkh, wyciagniete ze scriptSig) przez noble curves 2. podaje sig, sighash i pubkey, wszystko z bloku wiec 100% poprawne, a secp256k1.verify zwraca false. na 1.x z tym samym kodem dzialalo. przyklad (moj wlasny regtest, sighash juz policzony):
+
+```js
+const sigWithHashtype = hexToBytes('3046022100bc97396ee3d05c5b45206f244d87433635b68a1fcbf4a88bec3f6393f65338a002210086da7594068dfb1d23118e8b29fdd9ad0d82ca3334e8cddb8400d46a5ae3091901');
+const sighash = hexToBytes('5850d305ff4a1eeb4d9ef46d23d83fbd80e693cd24e9bfdfb4207193759a1944');
+const pub = hexToBytes('023c72addb4fdf09af94f0c94d7fe92a386a7e70cf8a1d85916386bb2535c7b1b1');
+console.log(secp256k1.verify(sigWithHashtype, sighash, pub)); // false
+```
+<<<ASSISTANT>>>
+## Zrozumienie
+Masz cztery nalozone przyczyny. Kazda z osobna wystarczy, zeby dostac `false`:
+
+1. **Bajt hashtype na koncu.** Podpis w scriptSig to `DER(r,s) || hashtype` (tu `0x01` = SIGHASH_ALL). To NIE jest czesc DER. Twoje dane maja 73 B, a DER ma 72 B.
+2. **Format DER trzeba podac jawnie.** W v2 domyslny format to `compact` (64 B). Changelog 2.0: "DER format must now be explicitly selected with `{ format: 'der' }` in verify, reducing malleability". W v1 biblioteka zgadywala format po zawartosci, dlatego "dzialalo".
+3. **`prehash` domyslnie `true`.** Sighash Bitcoina to juz gotowy digest (double-SHA256 legacy albo BIP143). Noble z domyslnymi opcjami policzylby `sha256(sighash)` i weryfikowal podpis pod innym skrotem.
+4. **High-S.** Ten podpis ma `s = 0x86da...`, czyli wiecej niz `n/2`. W v2 `verify` ma domyslnie `lowS: true` i od razu odrzuca taki podpis (`if (lowS && sig.hasHighS()) return false`). Konsensus Bitcoina akceptuje high-S. Standardowosc low-S (BIP62/BIP146) to regula polityki mempoola, nie konsensusu, a w starych blokach high-S jest pelno.
+
+W Twoim przypadku sam scenariusz "weryfikuje to, co jest w bloku" oznacza: zachowuj sie jak konsensus. Czyli DER, bez prehash i z dopuszczeniem high-S.
+
+## Plan
+1. Funkcja `splitBitcoinSig`: odcina ostatni bajt jako hashtype i sprawdza, czy reszta zaczyna sie od `0x30`.
+2. `verifyConsensus`: `verify(der, sighash, pub, { format: 'der', prehash: false, lowS: false })`.
+3. `verifyStandard`: to samo, ale z `lowS: true`. Ta wersja odpowiada temu, co dzisiejszy wezel przepusci do mempoola.
+4. `normalizeLowS`: przepisanie `s -> n - s` przez `Signature`, zeby stary podpis dalo sie zrelayowac. Matematycznie jest rownowazny, ale zmienia txid w legacy.
+
+**Dlaczego tak, a nie inaczej:**
+- **Dwie funkcje zamiast jednej z flaga gdzies w srodku.** "Czy podpis jest prawdziwy" (konsensus) i "czy wezel to przyjmie" (polityka) to rozne pytania. W indekserze/eksploratorze chcesz pierwszego. W walidacji transakcji, ktore Twoj backend sam rozglasza, chcesz drugiego. Jawne nazwy chronia przed przypadkowym `lowS: false` w miejscu, gdzie otwiera malleability.
+- **`Signature.fromBytes(der, 'der')` + `hasHighS()` do diagnostyki.** Zamiast zgadywac, ktora z czterech przyczyn zadzialala, kod mowi wprost: "high-S". `verify` zwraca tylko `bool`, wiec diagnoza wymaga parsowania.
+- **Normalizacja przez `new secp256k1.Signature(r, Fn.neg(s))`.** `Fn.neg(s)` to `n - s mod n`, czyli dokladnie BIP62. Nie liczymy `n - s` recznie na bigintach, bo `Fn` pilnuje zakresu.
+
+## Rozwiazanie
+```js
+// btc-legacy-verify.mjs
+// node >= 20.19, npm i @noble/curves@2
+import { secp256k1 } from '@noble/curves/secp256k1.js';
+import { hexToBytes, bytesToHex } from '@noble/curves/utils.js';
+import assert from 'node:assert/strict';
+
+const Fn = secp256k1.Point.Fn;
+
+export function splitBitcoinSig(sigWithHashtype) {
+  if (sigWithHashtype.length < 9 || sigWithHashtype.length > 73) throw new Error('zla dlugosc podpisu');
+  if (sigWithHashtype[0] !== 0x30) throw new Error('to nie jest DER (brak 0x30)');
+  return {
+    der: sigWithHashtype.subarray(0, -1),
+    hashtype: sigWithHashtype[sigWithHashtype.length - 1],
+  };
+}
+
+/** Jak konsensus: high-S dozwolone. sighash = gotowy digest (prehash: false). */
+export function verifyConsensus(der, sighash, pub) {
+  return secp256k1.verify(der, sighash, pub, { format: 'der', prehash: false, lowS: false });
+}
+
+/** Jak polityka mempoola (BIP62/146): high-S odrzucone. */
+export function verifyStandard(der, sighash, pub) {
+  return secp256k1.verify(der, sighash, pub, { format: 'der', prehash: false, lowS: true });
+}
+
+export function isHighS(der) {
+  return secp256k1.Signature.fromBytes(der, 'der').hasHighS();
+}
+
+/** s -> n - s; zwraca nowy DER. Podpis pozostaje wazny, zmienia sie scriptSig (i txid w legacy). */
+export function normalizeLowS(der) {
+  const sig = secp256k1.Signature.fromBytes(der, 'der');
+  if (!sig.hasHighS()) return der;
+  return new secp256k1.Signature(sig.r, Fn.neg(sig.s)).toBytes('der');
+}
+
+// ---------------- test ----------------
+const sigWithHashtype = hexToBytes(
+  '3046022100bc97396ee3d05c5b45206f244d87433635b68a1fcbf4a88bec3f6393f65338a0' +
+  '02210086da7594068dfb1d23118e8b29fdd9ad0d82ca3334e8cddb8400d46a5ae3091901');
+const sighash = hexToBytes('5850d305ff4a1eeb4d9ef46d23d83fbd80e693cd24e9bfdfb4207193759a1944');
+const pub = hexToBytes('023c72addb4fdf09af94f0c94d7fe92a386a7e70cf8a1d85916386bb2535c7b1b1');
+
+const { der, hashtype } = splitBitcoinSig(sigWithHashtype);
+assert.equal(hashtype, 0x01);
+assert.equal(der.length, 72);
+
+assert.equal(isHighS(der), true);
+assert.equal(verifyConsensus(der, sighash, pub), true);   // prawdziwy podpis
+assert.equal(verifyStandard(der, sighash, pub), false);   // ale niestandardowy
+
+const low = normalizeLowS(der);
+assert.equal(bytesToHex(low),
+  '3045022100bc97396ee3d05c5b45206f244d87433635b68a1fcbf4a88bec3f6393f65338a0' +
+  '022079258a6bf97204e2dcee7174d6022651ad2c12b37a5fd2603bd18a2275533828');
+assert.equal(verifyStandard(low, sighash, pub), true);
+
+// kazdy z Twoich bledow osobno:
+assert.throws(() => secp256k1.verify(sigWithHashtype, sighash, pub));                  // 73 B jako compact -> zla dlugosc
+assert.equal(secp256k1.verify(der, sighash, pub, { format: 'der', lowS: false }), false); // prehash: sha256(sighash)
+
+console.log('hashtype', hashtype, '| highS', isHighS(der));
+console.log('consensus', verifyConsensus(der, sighash, pub), '| standard', verifyStandard(der, sighash, pub));
+console.log('lowS DER ', bytesToHex(low));
+console.log('OK');
+```
+
+## Weryfikacja
+```
+node btc-legacy-verify.mjs
+```
+Oczekiwany wynik:
+```
+hashtype 1 | highS true
+consensus true | standard false
+lowS DER  3045022100bc97396ee3d05c5b45206f244d87433635b68a1fcbf4a88bec3f6393f65338a0022079258a6bf97204e2dcee7174d6022651ad2c12b37a5fd2603bd18a2275533828
+OK
+```
+Oba podpisy, high-S (`3046...`) i znormalizowany (`3045...`), zostaly niezaleznie zweryfikowane przez OpenSSL (`crypto.createVerify('SHA256')` w node na tym samym kluczu i wiadomosci). Sighash w tym wektorze to `sha256("legacy tx 9")`, a nie prawdziwa transakcja, ale dla `verify` z `prehash: false` to bez znaczenia: liczy sie tylko 32-bajtowy digest.
+
+## Pulapki
+- **`assert.throws` dla 73 B.** `verify` wola `validateSigLength(signature, format)` PRZED `try`. Zla dlugosc to wyjatek, a nie `false`. W petli po calym bloku owin to w `try/catch`, inaczej jeden dziwny podpis zatrzyma indekser.
+- **Strict DER (BIP66).** Od 2015 konsensus wymaga scislego DER. Noble ma wlasny parser DER (`DER.toSig`, z limitem dlugosci od 2.4.0). Stare transakcje sprzed BIP66 moga miec niekanoniczny DER (np. zbedne zera), ktory noble odrzuci, a Bitcoin Core przy weryfikacji historycznych blokow przyjmie. Do pelnej walidacji historycznej uzyj libsecp256k1 z parserem `ecdsa_signature_parse_der_lax` albo bitcoin-core. Tego w noble nie ma.
+- **Hashtype ≠ 0x01.** `SIGHASH_NONE` (0x02), `SINGLE` (0x03) i `ANYONECANPAY` (0x80|...) zmieniaja sposob liczenia sighasha, nie weryfikacje ECDSA. Jesli sighash liczysz sam, musisz uwzglednic hashtype z podpisu.
+- **Segwit v0 (BIP143):** dla P2WPKH/P2WSH low-S jest standardem, a dla Taproot podpisy sa Schnorra (64/65 B, bez DER). Inna funkcja, patrz `schnorr.verify`.
+- **Normalizacja zmienia txid** transakcji legacy (scriptSig wchodzi do txid). Jesli inna transakcja wydaje juz jej wyjscie po starym txid, to po normalizacji ta druga staje sie nieważna. Dla segwit witness nie wchodzi do txid, wiec problem nie wystepuje.
+- `lowS: false` przy WERYFIKACJI wlasnych podpisow do relayu to furtka dla malleability. Uzywaj go tylko tam, gdzie celowo odtwarzasz konsensus.
+<<<KONIEC>>>

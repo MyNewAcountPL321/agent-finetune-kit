@@ -1,0 +1,53 @@
+UWAGI: trening na lekcjach agentowych (wersja 2, po weryfikacji na prawdziwej sesji Cline i cline_ref)
+=====================================================================================================
+Stan: 2026-11-26. Zrodla prawdy: sesja ~/.cline/data/sessions/1795679193245_c8krv (tylko struktura),
+cline_ref/sdk/packages/core/src/extensions/tools/{definitions,schemas,presets,model-tool-routing}.ts,
+executors/{editor,file-read,search}.ts, models/Bielik-11B-v3.1-Instruct/chat_template.jinja.
+
+PLIKI (aktualne)
+  opus_agent_02_canonical.jsonl   ZRODLO PRAWDY (thinking + calls + prawdziwe wyniki)
+  opus_agent_02_native.jsonl      GLOWNY do treningu: {"messages","tools"}; system = prompt Cline (env: linux),
+                                  6 narzedzi trybu Act z cline_ref (opisy slowo w slowo), thinking -> reasoning_content
+  opus_multiturn_01_cline.jsonl   rozmowy 4-turowe w opakowaniu Cline (system + tools + <user_input mode="act">)
+  opus_multiturn_01.jsonl         te same rozmowy jako zwykly czat (bez Cline)
+  narzedzia/agentfmt2.py          walidacja + konwersja canonical -> native (to_native(rec, system=..., thinking_as_text=False))
+  narzedzia/cline_tools.json      definicje narzedzi Cline (read_files, search_codebase, run_commands, fetch_web_content,
+                                  editor, ask_question) przepisane ze schematow Zod
+  narzedzia/cline_system_prompt.tpl   prawdziwy system prompt Cline z {platform},{date},{cwd} w <env>
+  narzedzia/render_bielik.py      render PRAWDZIWYM szablonem Bielika (jinja2) - kontrola przed treningiem
+PRZESTARZALE: opus_agent_01_* (stare nazwy narzedzi read_file/write_to_file i protokol XML) - nie trenowac.
+
+ZGODNOSC Z CLINE (sprawdzone)
+  * kolejnosc w turze asystenta: thinking -> tekst -> tool_use (wiele wywolan naraz dozwolone, z id)
+  * run_commands {commands:[...]} -> lista {query,result,success}; blad: "[Command exited with code N]\n" + wyjscie
+  * read_files {files:[{path,start_line?,end_line?}]} -> linie "NN | tekst" (szerokosc = ostatni numer)
+  * editor {path,new_text[,old_text|insert_line]} -> JSON string {"query":"edit:<path>","result":...,"success":...};
+    diff dokladnie jak createLineDiff (wspolny prefiks/sufiks, jeden hunk, max 200 linii); limit new_text 6000 znakow
+  * user -> <user_input mode="act">...</user_input>
+  * Bielik dostanie "editor" (apply_patch tylko dla modeli z "gpt"/"codex" w nazwie - model-tool-routing.ts)
+  * grep po node_modules przez run_commands jest celowy: search_codebase pomija node_modules (DEFAULT_EXCLUDE_DIRS)
+
+TRENING (train.py) - zmiany do rundy 2 (--continue-from), NIE w trakcie obecnego biegu
+  1) dane konwersacyjne + SFTConfig(assistant_only_loss=True); sprawdzic zgodnosc z --packing w Waszej wersji TRL
+     (jesli rzuca - bez packing dla partii agentowej)
+  2) apply_chat_template(messages, tools=r.get("tools"), provider_system_prompt=False, ...)
+     provider_system_prompt=False: inaczej szablon dokleja przed promptem Cline wlasne "## Model Guidelines" Bielika
+     (~4,8 tys. znakow), ktorych w inferencji przez Cline nie bedzie
+  3) dlugosc PO RENDERZE (system Cline + definicje narzedzi + lekcja): 21,8-28,2 tys. znakow, ~6,6-8,5 tys. tokenow
+     (szacunek 3,3 zn/tok). --max-seq 16384 wymagane; 4096 odrzuciloby WSZYSTKIE. Glosny blad zamiast cichego odrzutu - popieram.
+  4) thinking: w szablonie Bielika pole reasoning_content -> <think>...</think>; domyslny think_render_option="interleaved"
+     zachowuje rozumowanie calej biezacej petli narzedzi (po ostatniej wiadomosci usera) - pasuje do Cline.
+
+INFERENCJA (Ollama) - bez tego wytrenowane umiejetnosci sie nie ujawnia
+  * Modelfile.bielik-krypto: TEMPLATE nie ma .Tools ani tool_calls, a prompt asystenta konczy sie "</think>",
+    czyli WYMUSZA brak rozumowania. Potrzebny nowy TEMPLATE: definicje narzedzi jak w szablonie Bielika (sekcja "## Tools"),
+    wywolania <tool_call>{...}</tool_call>, wyniki jako rola tool ("name=... id=..."), a generacja zaczyna sie od
+    "<|im_start|>assistant\n" BEZ "</think>" (model sam otworzy <think>). Do zrobienia i przetestowania osobno.
+  * Czy Cline z providerem Ollama idzie natywnie: NIE WIEM dla Waszej wersji Cline (sesja byla przez openrouter).
+    Test: jedno zadanie w Cline z providerem Ollama -> w messages.json sesji szukac blokow tool_use/tool_result
+    (tak jak sprawdzales). Uwaga: Ollama dla szablonu bez .Tools najpewniej odrzuci zapytanie z narzedziami -
+    najpierw nowy TEMPLATE, potem test.
+  * Srodowisko: ROZWIAZANE. Agent dziala w Cline na Ubuntu, a lekcje sa nagrane na Linuksie (bash), z promptem
+    Cline "Platform: linux" i opisem run_commands w wariancie POSIX (buildRunCommandsDescription, nie-Windows),
+    czyli zgodnie 1:1. Uwaga: Cline uruchomiony na Windows lub przez WSL generuje INNY opis run_commands
+    (PowerShell albo notka "Commands run through bash in WSL") - wtedy te lekcje beda mniej dopasowane.
