@@ -24,7 +24,7 @@
 # TWOJA_NAZWA_linux TWOJA_NAZWA_linux
 
 # --- hostname / nazwa komputera ---
-# mojkomputer
+# nazwa-komputera
 
 # --- nazwy Twoich projektow, ktorych nie chcesz ujawniac ---
 # NAZWA_PRYWATNEGO_PROJEKTU

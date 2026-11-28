@@ -90,7 +90,23 @@ for rx in "${BUILTIN[@]}"; do
   FAIL=1
 done
 
-# --- 2. wlasne wzorce uzytkownika ---
+# --- 2. nazwa TEGO komputera (hostname) ---
+# Generyczne wzorce jej nie znaja, wiec czytamy ja lokalnie. Wykrywa np.
+# wyciek nazwy maszyny w przykladach lub logach.
+LOCAL_HOST="$(hostname 2>/dev/null | cut -d. -f1 || true)"
+if [ -n "$LOCAL_HOST" ] && [ "$LOCAL_HOST" != "localhost" ] && [ ${#LOCAL_HOST} -ge 4 ]; then
+  HITS=$(echo "$FILES" | while read -r f; do
+    [ -f "$f" ] || continue
+    grep -InF "$LOCAL_HOST" "$f" 2>/dev/null
+  done)
+  if [ -n "$HITS" ]; then
+    echo "WYCIEK: nazwa tego komputera ('$LOCAL_HOST')"
+    echo "$HITS" | head -5 | sed 's/^/    /'
+    FAIL=1
+  fi
+fi
+
+# --- 3. wlasne wzorce uzytkownika ---
 if [ -f "$PATTERNS_FILE" ]; then
   while IFS= read -r pat; do
     case "$pat" in ''|'#'*) continue ;; esac
