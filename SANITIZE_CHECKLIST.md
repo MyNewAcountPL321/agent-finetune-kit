@@ -97,3 +97,42 @@ Jeśli > 50 MB, prawdopodobnie wkradły się dane.
 
 Jeśli kiedykolwiek commitowałeś dane/klucze i je usunąłeś — **zostają w historii git**.
 Wtedy: `git filter-repo` albo usuń repo i utwórz na nowo.
+
+---
+
+## 8. Automat: `check_no_leaks.sh` + hook pre-commit
+
+Zamiast sprawdzać ręcznie — zainstaluj hook, który **zablokuje commit** z
+prywatnymi danymi:
+
+```bash
+bash scripts/install_hooks.sh          # jednorazowo po klonie
+```
+
+Od tej pory każdy `git commit` uruchamia `scripts/check_no_leaks.sh --staged`.
+
+Skaner wykrywa:
+
+| co | przykład |
+|---|---|
+| ścieżki do venv konkretnego użytkownika | `/home/<user>/ai/venv` |
+| adresy IP (poza localhost i RFC 5737/1918) | `203.0.113.10` to zakres dokumentacyjny — nie jest flagowany |
+| tokeny | `ghp_…`, `github_pat_…`, `sk-ant-…`, `sk-proj-…`, `AKIA…` |
+| klucze prywatne | `-----BEGIN … PRIVATE KEY-----` |
+| **Twoje własne wzorce** | z `leak_patterns.txt` (gitignored) |
+
+```bash
+cp leak_patterns.example.txt leak_patterns.txt   # wpisz swoje sciezki/login
+$EDITOR leak_patterns.txt
+bash scripts/check_no_leaks.sh                   # skan całego repo
+```
+
+**Uwaga na false positives:** nie wpisuj krótkich fragmentów słów. `opini`
+pasuje do polskiego „opinia", `bron` do „zabroniony". Skrypt celowo **nie**
+flaguje `/home/user/ai/venv` ani `127.0.0.1`/`192.0.2.1`/`203.0.113.x`
+(generyczne placeholdery i zakresy dokumentacyjne).
+
+> ⚠️ **Force push nie wystarczy.** GitHub trzyma stare obiekty po przepisaniu
+> historii — można je pobrać, znając SHA. Jeśli wyciekły prawdziwe sekrety:
+> **usuń repo i utwórz na nowo**. Unieważnienie tokenu/klucza jest ważniejsze
+> niż czyszczenie historii.
