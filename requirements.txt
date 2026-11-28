@@ -1,28 +1,56 @@
-# Wersje z dzialajacego srodowiska (listopad 2026, RTX 4090, CUDA 13.0, WSL2).
-# UWAGA: Unsloth jest wrazliwy na wersje - jesli cos nie dziala, zsynchronizuj je
-# z aktualnym docs.unsloth.ai zamiast zmieniac pojedynczo.
+# =============================================================================
+#  requirements.txt -- DOKLADNE wersje z dzialajacego srodowiska
+#  (listopad 2026, RTX 4090 24 GB, CUDA 13.0, WSL2, Python 3.12)
+#
+#  DLACZEGO PRZYPINAMY: Unsloth i TRL zmieniaja API miedzy wersjami. Bez pinow
+#  klon repo za pol roku dostanie inne API i trening padnie na czyms, co
+#  "dzialalo u autora". Wersje ponizej sa DOKLADNIE tymi, na ktorych powstal
+#  ten projekt (pip freeze z dzialajacego venv).
+#
+#  Unsloth jest najbardziej wrazliwy: jesli cos nie dziala, zsynchronizuj
+#  unsloth + unsloth_zoo + torch + triton RAZEM (sa sprzezone), zamiast
+#  zmieniac pojedynczo. Sprawdz docs.unsloth.ai.
+#
+#  Weryfikacja:  python -c "import torch,trl,unsloth;print(torch.__version__,trl.__version__,unsloth.__version__)"
+# =============================================================================
 
+# --- rdzen treningu (wersje sprzezone - nie zmieniaj pojedynczo) ---
 torch==2.14.1
 triton==3.8.0
 unsloth==2026.11.12
-unsloth_zoo            # przychodzi z unsloth
+unsloth_zoo==2026.11.12
 trl==1.15.0
 transformers==5.17.0
 peft==0.22.0
 bitsandbytes==0.50.2
-datasets
-accelerate
-sentencepiece
-protobuf
+accelerate==1.16.0
+
+# --- dane ---
+datasets==4.8.5
+pyarrow==26.0.1
+sentencepiece==0.2.3
+protobuf==7.36.2
 
 # --- flash-attention: NIE instaluj na sile ---
 # flash-attn 2.8.x nie ma wheeli na PyPI (tylko zrodla) -> kompilacja 30-90 min
 # i ryzyko zepsucia srodowiska. Unsloth uzywa xformers (memory_efficient_attention).
 xformers==0.0.36
-mslk                   # WYMAGANE przez xformers 0.0.36; bez tego trening 16K = 142 s/krok
-                       # instalacja: pip install -U mslk --index-url https://download.pytorch.org/whl/cu130
+mslk==1.4.0+cu130
+# ^ WYMAGANE przez xformers 0.0.36; bez tego trening 16K = 142 s/krok.
+#   Instalacja (wersja +cu130 NIE jest na PyPI):
+#     pip install -U mslk==1.4.0 --index-url https://download.pytorch.org/whl/cu130
 
 # --- narzedzia pomocnicze ---
-huggingface_hub
-requests
-jinja2
+huggingface_hub==1.33.0
+requests==2.34.2
+jinja2==3.1.6
+numpy==2.5.5
+
+# --- testy (CI: .github/workflows/ci.yml) ---
+pytest==9.2.0
+
+# =============================================================================
+#  Uwaga: to srodowisko CUDA. Na maszynie bez GPU zainstaluj sam CPU-torch,
+#  a skrypty oznaczone jako "bez GPU" (walidacja danych, benchmark sprawdzen,
+#  refusal_filter) uruchomisz bez reszty: patrz README -> "Testy".
+# =============================================================================

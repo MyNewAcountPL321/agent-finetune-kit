@@ -30,7 +30,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from refusal_filter import find_refusal, sanitize_lines  # noqa: E402
 
-ROOT = Path("/opt/agent-finetune")
+ROOT = Path(__file__).resolve().parent.parent  # korzen repo - dziala po klonie
 TOOLS_JSON = ROOT / "lekcje_claudeopus/narzedzia/cline_tools.json"
 SYSTEM_TPL = ROOT / "lekcje_claudeopus/narzedzia/cline_system_prompt.tpl"
 QWEN_DIR = ROOT / "models/qwen3-coder-30b-ablit"

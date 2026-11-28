@@ -18,7 +18,7 @@ import json
 import random
 from pathlib import Path
 
-ROOT = Path("/opt/agent-finetune")
+ROOT = Path(__file__).resolve().parent.parent  # korzen repo - dziala po klonie
 CLAUDE = ROOT / "lekcje_claudeopus"
 OUT = ROOT / "dataset_wartosciowy" / "round2_train.jsonl"
 

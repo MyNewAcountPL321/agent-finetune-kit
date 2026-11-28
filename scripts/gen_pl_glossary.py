@@ -26,7 +26,7 @@ import json
 import random
 from pathlib import Path
 
-ROOT = Path("/opt/agent-finetune")
+ROOT = Path(__file__).resolve().parent.parent  # korzen repo - dziala po klonie
 
 # ---------------------------------------------------------------------------
 # GLOSARIUSZ domenowy: (angielski, polski, kategoria)

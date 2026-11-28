@@ -24,7 +24,7 @@ import re
 from collections import defaultdict
 from pathlib import Path
 
-ROOT = Path("/opt/agent-finetune")
+ROOT = Path(__file__).resolve().parent.parent  # korzen repo - dziala po klonie
 TOOLS_JSON = ROOT / "lekcje_claudeopus/narzedzia/cline_tools.json"
 SYS_TPL = ROOT / "lekcje_claudeopus/narzedzia/cline_system_prompt.tpl"
 

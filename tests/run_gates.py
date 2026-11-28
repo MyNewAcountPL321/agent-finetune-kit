@@ -16,7 +16,7 @@ import re
 import sys
 from pathlib import Path
 
-ROOT = Path("/mnt/d/agent-finetune")
+ROOT = Path(__file__).resolve().parent.parent  # korzen repo - dziala po klonie
 BASE = ROOT / "models" / "Bielik-11B-v3.1-Instruct"
 
 MIN_A = 6
@@ -43,7 +43,7 @@ TOOLS = [
             "required": ["paths"]}}},
 ]
 
-SYS = ("You are Cline, an AI coding agent working in /mnt/d/agent-finetune. "
+SYS = ("You are Cline, an AI coding agent working in /opt/agent-finetune. "
        "Answer briefly, in Polish.")
 
 

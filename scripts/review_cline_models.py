@@ -31,7 +31,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from refusal_filter import has_refusal  # noqa: E402
 
-ROOT = Path("/opt/agent-finetune")
+ROOT = Path(__file__).resolve().parent.parent  # korzen repo - dziala po klonie
 DEFAULT_SESSIONS = ROOT / "dataset_cline/sessions_raw"
 
 # liczenie bledow narzedzi: wyniki Cline to repr listy dictow z 'success'

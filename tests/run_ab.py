@@ -21,7 +21,7 @@ import sys
 import urllib.request
 from pathlib import Path
 
-ROOT = Path("/mnt/d/agent-finetune")
+ROOT = Path(__file__).resolve().parent.parent  # korzen repo - dziala po klonie
 TASKS = ROOT / "tests" / "ab_tasks.jsonl"
 
 # Te same 6 narzedzi, ktorych uzywa Cline (konsola) - skrocone schematy.
@@ -45,7 +45,7 @@ TOOLS = [
             "query": {"type": "string"}}, "required": ["query"]}}},
 ]
 
-SYS = ("You are Cline, an AI coding agent working in the repository /mnt/d/agent-finetune. "
+SYS = ("You are Cline, an AI coding agent working in the repository /opt/agent-finetune. "
        "Answer briefly, in Polish.")
 
 

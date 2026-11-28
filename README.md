@@ -245,6 +245,55 @@ to znaczy że trening „przeciął" zbyt mocno — trzeba zmniejszyć LR/epoki.
 
 ---
 
+## 🧪 Testy i CI
+
+Testy jednostkowe działają **bez GPU, bez modelu i bez internetu** — dlatego
+uruchamiają się w GitHub Actions przy każdym pushu.
+
+```bash
+pip install pytest==9.2.0
+pytest tests/ -v
+```
+
+**122 testy** w `tests/test_toolkit.py`. Nie sprawdzają „czy kod się kompiluje",
+ale rzeczy, które **faktycznie się psuły w tym projekcie**:
+
+| obszar | co pilnuje |
+|---|---|
+| `refusal_filter` | false positive na „za pomocą" i **wycinanie linii kodu** (dwa realne błędy z audytu 536 linii) |
+| `run_benchmark` | logika sprawdzeń: `kod`, `zawiera`, `nie_zawiera`, `jezyk`, `min_znakow` |
+| `run_benchmark_agent` | parser wywołań Qwen, **bezpieczeństwo wykonawcy** (whitelist komend, sandbox, whitelist domen), wykrywanie halucynacji |
+| `benchmark.jsonl` | integralność: unikalne id, znane klucze, poprawne regexy, obecność testu regresji |
+| konwerter Cline | kodowanie argumentów na JSON i formatowanie promptu |
+
+**CI wykryło realną dziurę:** `git push` przechodził whitelistę, bo dozwolone było
+samo `git`. Teraz dozwolone są tylko **czytające** podkomendy git
+(`log`, `diff`, `show`, …) — i jest na to test regresyjny.
+
+Co jeszcze robi CI (`.github/workflows/ci.yml`):
+
+- `pytest tests/` na Pythonie **3.10 i 3.12**,
+- autotest agenta: `python scripts/run_benchmark_agent.py --selftest`,
+- `compileall` na wszystkich skryptach — łapie błędy składni także w tych,
+  których nie da się uruchomić bez karty GPU,
+- **`check_pinned_requirements.py`** — wywala build, jeśli ktoś doda zależność
+  bez `==wersja` (inaczej klon repo za pół roku dostanie inne API),
+- kontrolę integralności benchmarku.
+
+⚠️ CI **celowo nie instaluje** `torch`/`unsloth` (5+ GB) — testy są na czystym
+stdlib, więc cały pipeline kończy się w kilka sekund.
+
+---
+
+## 📖 Zła vs dobra lekcja
+
+Jeśli zaczynasz tworzyć własne dane, przeczytaj najpierw
+**[`examples/PRZYKLAD_ZLEJ_I_DOBREJ.md`](examples/PRZYKLAD_ZLEJ_I_DOBREJ.md)** —
+pokazuje ten sam problem w dwóch wersjach i wyjaśnia, czego model uczy się
+z każdej z nich. To najszybsza droga do zrozumienia, o co chodzi w danych SFT.
+
+---
+
 ## Licencja
 
 Kod: MIT (lub wybierz własną).

@@ -27,7 +27,7 @@ import statistics as st
 from collections import Counter
 from pathlib import Path
 
-ROOT = Path("/opt/agent-finetune")
+ROOT = Path(__file__).resolve().parent.parent  # korzen repo - dziala po klonie
 PL_CHARS = set("ąćęłńóśźżĄĆĘŁŃÓŚŹŻ")
 PL_WORDS = {"nie", "jest", "się", "że", "aby", "który", "oraz", "lub", "ale",
             "można", "trzeba", "należy", "sprawdzę", "sprawdzić", "muszę", "zrobić"}

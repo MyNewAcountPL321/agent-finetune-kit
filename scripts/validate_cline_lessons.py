@@ -40,7 +40,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from refusal_filter import has_refusal  # noqa: E402
 
-ROOT = Path("/opt/agent-finetune")
+ROOT = Path(__file__).resolve().parent.parent  # korzen repo - dziala po klonie
 QWEN_DIR = ROOT / "models/qwen3-coder-30b-ablit"
 QWEN_TPL = ROOT / "scripts/qwen_chat_template.jinja"
 VALID_ROLES = {"system", "user", "assistant", "tool"}

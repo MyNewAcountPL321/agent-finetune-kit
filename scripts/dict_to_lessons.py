@@ -28,7 +28,7 @@ import random
 import re
 from pathlib import Path
 
-ROOT = Path("/opt/agent-finetune")
+ROOT = Path(__file__).resolve().parent.parent  # korzen repo - dziala po klonie
 MIN_LEN, MAX_LEN = 4, 140
 BAD = re.compile(r"http|www\.|@|\.com", re.IGNORECASE)
 PL_CHARS = set("ąćęłńóśźżĄĆĘŁŃÓŚŹŻ")

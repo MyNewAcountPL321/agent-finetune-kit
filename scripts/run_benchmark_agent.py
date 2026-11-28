@@ -32,15 +32,23 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from run_benchmark import check_answer  # noqa: E402
 
-ROOT = Path("/opt/agent-finetune")
+ROOT = Path(__file__).resolve().parent.parent  # korzen repo - dziala po klonie
 SANDBOX = Path("/tmp/bench_sandbox")
 TOOLS_JSON = ROOT / "lekcje_claudeopus/narzedzia/cline_tools.json"
 SYS_TPL = ROOT / "lekcje_claudeopus/narzedzia/cline_system_prompt.tpl"
 
 ALLOWED_CMDS = {"ls", "cat", "head", "tail", "wc", "find", "grep", "du",
                 "sha256sum", "git", "echo", "file", "stat", "pwd", "tree"}
+# Tylko CZYTAJACE podkomendy git. Bez tego "git push" przechodzil whiteliste
+# (bo samo "git" jest dozwolone) - wykryte przez tests/test_toolkit.py.
+ALLOWED_GIT_SUB = {"log", "show", "diff", "status", "branch", "rev-parse",
+                   "ls-files", "grep", "describe", "shortlog", "blame", "tag",
+                   "cat-file", "rev-list", "remote", "config", "version"}
 FORBIDDEN = ("rm ", "dd ", "mkfs", "chmod", "chown", "sudo", "curl", "wget",
-             "nc ", "bash -c", "sh -c", "eval", "$(", "`", ">", "<", ";", "&&", "||")
+             "nc ", "bash -c", "sh -c", "eval", "$(", "`", ">", "<", ";", "&&", "||",
+             "-delete", "-exec", "-execdir", "-ok ", "truncate", "shred", "mv ",
+             "ln ", "install ", "tee ", "xargs", "git push", "git remote add",
+             "git clean", "git reset", "git checkout", "git restore")
 ALLOWED_HOSTS = ("github.com", "raw.githubusercontent.com", "docs.ethers.org",
                  "docs.soliditylang.org", "npmjs.com", "nodejs.org",
                  "etherscan.io", "eips.ethereum.org", "viem.sh", "bitcoinjs.github.io")
@@ -121,6 +129,14 @@ def exec_tool(name, args, sandbox):
                     out.append({"query": c, "result": "[ZABLOKOWANE: komenda spoza whitelisty]",
                                 "success": False})
                     continue
+                # git: tylko czytajace podkomendy (blokuje push/reset/clean/checkout)
+                parts = c.split()
+                if parts and parts[0] == "git" and len(parts) > 1:
+                    sub = next((p for p in parts[1:] if not p.startswith("-")), "")
+                    if sub not in ALLOWED_GIT_SUB:
+                        out.append({"query": c, "result": f"[ZABLOKOWANE: 'git {sub}' "
+                                    f"nie jest komenda czytajaca]", "success": False})
+                        continue
                 r = subprocess.run(c, shell=True, cwd=sandbox, capture_output=True,
                                    text=True, timeout=10)
                 res = (r.stdout or "") + (r.stderr or "")

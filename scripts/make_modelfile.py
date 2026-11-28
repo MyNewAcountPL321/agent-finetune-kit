@@ -14,7 +14,7 @@ Uzycie:
 import argparse
 from pathlib import Path
 
-ROOT = Path("/opt/agent-finetune")
+ROOT = Path(__file__).resolve().parent.parent  # korzen repo - dziala po klonie
 SYSTEM_TXT = ROOT / "models" / "system_bielik.txt"
 
 # Dokladnie taki sam szablon, jakiego uzywa Bielik v3.1 (ChatML + pusty blok </think>),

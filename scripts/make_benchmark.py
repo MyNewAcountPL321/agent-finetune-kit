@@ -25,14 +25,14 @@ Checki (wszystkie opcjonalne):
   tryb:         "chat" (domyslnie) | "agent" (z narzedziami Cline)
 
 Uzycie:
-  /home/user/ai/venv/bin/python scripts/make_benchmark.py --stats
+  python scripts/make_benchmark.py --stats
 """
 
 import argparse
 import json
 from pathlib import Path
 
-ROOT = Path("/opt/agent-finetune")
+ROOT = Path(__file__).resolve().parent.parent  # korzen repo - dziala po klonie
 
 BENCH = [
     # ------------------------------------------------------------------ BTC

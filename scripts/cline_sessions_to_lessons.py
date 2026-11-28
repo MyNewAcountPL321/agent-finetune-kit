@@ -47,7 +47,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from refusal_filter import find_refusal, sanitize_lines  # noqa: E402
 
-ROOT = Path("/opt/agent-finetune")
+ROOT = Path(__file__).resolve().parent.parent  # korzen repo - dziala po klonie
 # PRACUJEMY NA KOPII w katalogu projektu (oryginaly w ~/.cline zostaja nietkniete).
 # Kopie robi:  cp -r ~/.cline/data/sessions/. /opt/agent-finetune/dataset_cline/sessions_raw/
 DEFAULT_SESSIONS = ROOT / "dataset_cline/sessions_raw"
