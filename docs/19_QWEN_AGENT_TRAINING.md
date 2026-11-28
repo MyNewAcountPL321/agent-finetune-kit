@@ -416,6 +416,113 @@ CEL
      Sprawdzaj dmesg po starcie: dmesg | tail -5
 
 ================================================================================
+ 11. HIPOTEZA DO PRZETESTOWANIA: ranga LoRA dla MoE (NIE pewnik!)
+================================================================================
+ Status: HIPOTEZA. Zapisz, przetestuj po treningu, dopiero potem wyciagnij wnioski.
+ Nie traktuj tego jako "wiemy, ze ranga 8 to za malo".
+
+ 11.1 STAN FAKTYCZNY (zmierzony, nie zgadywany)
+ ------------------------------------------------------------------------------
+ Architektura (models/qwen3-coder-30b-ablit/config.json):
+   num_experts           128
+   num_experts_per_tok   8          (8 z 128 aktywnych na token)
+   num_hidden_layers     48
+   hidden_size           2048       (maly! dlatego LoRA jest tania)
+   moe_intermediate_size 768
+   decoder_sparse_step   1          (KAZDA warstwa ma ekspertow)
+   model_type            qwen3_moe
+
+ Co realnie trenujemy (adapter_config.json + klucze w adapter_model.safetensors):
+   r = 8, lora_alpha = 8, dropout = 0.0, bez DoRA/rsLoRA
+   576 tensorow = 288 modulow x (lora_A + lora_B):
+     384  self_attn.{q,k,v,o}_proj          <- attention
+     192  mlp.experts + mlp.experts.base_layer  <- EKSPERCI
+   Trainable = 321 257 472 (1.04% z 30.85 B)
+   => EKSPERCI to ~98% budzetu trenowalnych parametrow.
+
+ UWAGA na pulapke odczytu: adapter_config.json ma pole `target_modules`,
+ ktore wypisuje TYLKO attention:
+     (?:model\.layers\.\d+\.self_attn\.(k_proj|o_proj|q_proj|v_proj))
+ To NIE znaczy, ze eksperci sa pomijane! Unsloth scala ekspertow w modul
+ `mlp.experts` i zapisuje go osobno - widac go w kluczach safetensors,
+ ale nie w tym regexie. Zeby sprawdzic, patrz na KLUCZE adaptera, nie na
+ target_modules:
+     python -c "from safetensors import safe_open; \
+       f=safe_open('.../adapter_model.safetensors',framework='pt'); \
+       print([k for k in f.keys() if 'experts' in k][:3])"
+
+ 11.2 HIPOTEZA (do sprawdzenia, nie do wiary)
+ ------------------------------------------------------------------------------
+ MoE + LoRA przy niskiej randze moze uczyc slabiej niz dense przy tym samym
+ procencie parametrow, bo:
+   - kazdy token aktywuje tylko 8 z 128 ekspertow, wiec gradient per krok
+     trafia do waskiej czesci sieci (reszta uczy sie wolniej),
+   - adaptujemy jednoczesnie routing i podzbior ekspertow, a nie jedna
+     spojna reprezentacje.
+
+ PRZEWIDYWANY OBJAW, jesli hipoteza jest prawdziwa:
+   po treningu model jest "prawie jak base, tylko troche inny" - odpowiada
+   w stylu danych, ale nie wchlonal wiedzy domenowej.
+
+ WAZNE: ten sam objaw moze miec INNE przyczyny (za malo danych, zly LR,
+ za krotko, zbyt agresywny filtr lekcji). Dlatego to hipoteza, a nie diagnoza.
+
+ 11.3 JAK PRZETESTOWAC (po zakonczeniu tego treningu)
+ ------------------------------------------------------------------------------
+ Krok 1: zmierz PUNKT ODNIESIENIA - nie oceniaj "na oko".
+     python scripts/run_benchmark.py --base models/qwen3-coder-30b-ablit \
+         --out runs/bench_base.md
+     python scripts/run_benchmark.py --adapter runs/qwen_sft01/adapter \
+         --out runs/bench_sft01.md
+     python scripts/compare_benchmarks.py runs/bench_base.json runs/bench_sft01.json
+   Patrz szczegolnie na kategorie: `ogolne` (regresja), `honesty`, `web`.
+
+ Krok 2: jesli wynik jest slaby - podnies RANGE, nie zmieniaj wszystkiego naraz.
+   Ranga 8 -> 64 to 8x wiecej parametrow LoRA. Sprawdz VRAM PRZED startem:
+     RANK=64 lora_alpha=128 MAXSEQ=4096 ./scripts/train_qwen.sh --smoke
+   W train.py lora_alpha = args.rank, wiec dla alpha=128 potrzeba osobnego
+   parametru - albo zostaw alpha=rank (prostsze, tez dziala).
+   Na 24 GB: r=64 prawdopodobnie wymaga MAXSEQ=4096 (nie 8192).
+
+ Krok 3: rozwaz zamrozenie ekspertow (odwrotna hipoteza).
+   Czasem lepszy efekt daje trenowanie TYLKO attention (routing zostaje
+   zamrozony) - zwlaszcza gdy zadanie dotyczy stylu, a nie nowej wiedzy.
+   To test kontrolny: jesli attention-only wypada podobnie jak z ekspertami,
+   to eksperci nie wnosza nic i mozna trenowac taniej.
+
+ Krok 4: zapisz wynik w tym pliku (sekcja 12) zanim zmienisz cokolwiek innego.
+   Jedna zmienna naraz - inaczej nie bedziesz wiedzial, co zadzialalo.
+
+ 11.4 CHECKPOINTY I DYSK - sprawdzone, NIE jest zagrozeniem
+ ------------------------------------------------------------------------------
+ Czesty blad w rozumowaniu: "save_steps=25 przy 2206 krokach = ~88 checkpointow,
+ a model 30B to kilka-kilkanascie GB na checkpoint -> 167+ GB".
+
+ BLAD W TYM ROZUMOWANIU: to NIE sa checkpointy pelnego modelu. To adaptery
+ LoRA (321M parametrow), a nie 30B wag. Zmierzone:
+
+   1 checkpoint = 1.9 GB
+     adapter_model.safetensors   1.285 GB  (321M x 4 B, fp32)
+     optimizer.pt                0.653 GB  (stan optymalizatora)
+   save_total_limit = 3   (train.py:289)  -> trzymane sa tylko 3 NAJNOWSZE
+   zmierzone na dysku:   3 checkpointy = 5.5 GB, STABILNE (nie rosnie)
+   wolne miejsce:        388 GB
+
+ => Sufit to ~5.7 GB, nie 167 GB. Bezpieczne dla calego treningu.
+
+ GDYBY zabraklo miejsca (objawy):
+   - trening pada na zapisie checkpointu, nie na kroku treningowym,
+   - w logu "OSError: [Errno 28] No space left on device".
+   Ratunek bez restartu: zwieksz SAVE_STEPS (rzadsze checkpointy) albo
+   zmniejsz save_total_limit w train.py. RESUME=1 wznawia od ostatniego.
+
+ UWAGA na przyszlosc: jesli kiedys przejdziesz na pelny fine-tuning (nie LoRA),
+ checkpoint bedzie mial 60+ GB (wagi + optimizer) i limit 3 da 180+ GB.
+ Wtedy save_total_limit=1 albo zapis tylko adaptera.
+
+================================================================================
+
+================================================================================
  KONIEC. Jesli cos jest nieaktualne - zaktualizuj ten plik.
 ================================================================================
 
