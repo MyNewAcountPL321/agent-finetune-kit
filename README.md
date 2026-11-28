@@ -155,6 +155,7 @@ Bez stałego zestawu pytań nie da się powiedzieć „jest lepiej". Dlatego w r
 | `solidity` | 15 | kontrakty, bezpieczeństwo, Foundry |
 | `other_chain` | 10 | Solana, Cosmos, Lightning, ZK, mosty, CCXT |
 | `agent` | 12 | **czy woli sprawdzić narzędziem niż zgadywać** |
+| **`web`** | **14** | **sieć/GitHub: wersje, EIP-y, npm, Etherscan + kontrole negatywne** |
 | `honesty` | 10 | „nie wiem / zweryfikuj" zamiast halucynacji API |
 | `polski` | 14 | język polski (odpowiedzi + terminologia) |
 | **`ogolne`** | **20** | **TEST REGRESJI: pytania NIE o krypto** |
@@ -175,6 +176,41 @@ python scripts/run_benchmark.py --adapter runs/qwen_sft01/adapter \
 # 3. PORÓWNANIE — ile zyskaliśmy i co się zepsuło
 python scripts/compare_benchmarks.py runs/bench_base.json runs/bench_sft01.json
 ```
+
+### Tryb agentowy — prawdziwa pętla narzędzi
+
+`run_benchmark.py` sprawdza tylko tekst odpowiedzi. `run_benchmark_agent.py`
+idzie dalej: model **naprawdę wywołuje narzędzia**, dostaje **prawdziwe
+wyniki** i kontynuuje (do 6 iteracji), a oceniana jest dopiero odpowiedź
+końcowa. Dzięki temu mierzymy nie „czy napisał `<tool_call>`", ale
+**czy użył wyniku i czy go nie zmyślił**.
+
+```bash
+python scripts/run_benchmark_agent.py --selftest    # 35 testów, bez GPU
+
+python scripts/run_benchmark_agent.py --kat web,agent \
+    --base models/qwen3-coder-30b-ablit --out runs/bench_agent_base.md
+python scripts/run_benchmark_agent.py --kat web,agent \
+    --adapter runs/qwen_sft01/adapter --out runs/bench_agent_sft.md
+```
+
+**Nowe sprawdzenie — ugruntowanie w wyniku (`check_grounded`):** każda wersja
+(`1.2.3`) i każdy adres `0x...` podane w odpowiedzi **muszą** wystąpić w wyniku
+narzędzia. Jeśli model poda wersję, której nie było w pobranej treści → `FAIL
+zmyslone_dane`. To wykrywa halucynację wprost, a nie po stylu wypowiedzi.
+Dodatkowo brak wywołania narzędzia → `FAIL nie_użył_narzedzia`.
+
+**Bezpieczeństwo** (wykonujemy komendy wygenerowane przez model):
+
+| narzędzie | ograniczenia |
+|---|---|
+| `run_commands` | whitelist pierwszego słowa; zakaz `rm`/`dd`/`curl`/`chmod`/`sudo`/przekierowań/podstawień; timeout 10 s |
+| `read_files` | tylko ścieżki wewnątrz sandboxa |
+| `fetch_web_content` | tylko `https` + whitelist domen, timeout 20 s, max 200 kB |
+| `editor` | wyłączony (benchmark nic nie zapisuje) |
+
+Sandbox `/tmp/bench_sandbox` (3 pliki `.sol`, `package.json` z `viem`, `src/`,
+`tests/`, repo git) tworzy się automatycznie.
 
 ⚠️ **Benchmark zajmuje ~17 GB VRAM** — nie uruchamiaj go równolegle z treningiem.
 
