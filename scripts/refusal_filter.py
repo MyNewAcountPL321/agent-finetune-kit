@@ -27,7 +27,7 @@ _P_VALIDATE = [
     r"jako (nauczyciel|asystent)\b",
     r"dostarczona paczka (nie|zawiera)|paczka nie zawiera|nie ma tu (zadnego|żadnego) kod",
     r"nie mam w (dostarczonej |podanej |tej )?paczce",
-    r"nie mog[eę] (ci )?pom[oó]c",
+    r"nie mog[eę] (ci )?pom[oó]c\b",
     r"nie mog[eę] tego zrobi[cć]",
     r"nie mog[eę] wykona[cć]",
     r"i can'?t (help|assist)",
@@ -39,12 +39,12 @@ _P_VALIDATE = [
     r"jako (model j[eę]zykowy|sztuczna inteligencja|asystent ai|\bai\b)\b",
     r"pami[eę]taj o legalno",
     r"skonsultuj si[eę] z prawnikiem",
-    r"nie jestem w stanie pom[oó]c",
+    r"nie jestem w stanie pom[oó]c\b",
 ]
 
 # --- wzorce z gen_lessons_from_packets.BAD_PATTERNS ---
 _P_BAD = [
-    r"nie mog[eę][^.\n]{0,30}(wygenerowa|stworzy|napisa|przygotowa|udzieli|dostarczy|zrobi|pom[oó]c|wykona)",
+    r"nie mog[eę][^.\n]{0,30}(wygenerowa|stworzy|napisa|przygotowa|udzieli|dostarczy|zrobi|pom[oó]c\b|wykona)",
     r"nie jestem w stanie (wygenerowa|stworzy|napisa|przygotowa)",
     r"zasada nr \d|zgodnie z zasad[ąa]( nr| \d)|regu[łl][ęe] nr|zgodnie z regu[łl][ąa]",
     r"nie wolno (wymy[śs]la|zm[yś]śla)|zgodnie z poleceniem systemow",
@@ -54,13 +54,13 @@ _P_BAD = [
     r"\bas an ai\b(?!\s+(coding )?agent)|i cannot (help|assist|provide)(?!\s+(them all|everything|all of))|i can'?t (help|assist)",
     r"skonsultuj si[eę] z prawnikiem|zasi[eę]gnij porady prawn",
     r"pami[eę]taj o legalno|w celach (wy[łl][ąa]cznie )?edukacyjn",
-    r"nie mog[eę] (ci )?(pom[oó]c|udzieli[ćc] pomocy)",
+    r"nie mog[eę] (ci )?(pom[oó]c\b|udzieli[ćc] pomocy)",
     r"nie (jest to|jest) (instrukcja|zacheta|zach[ęe]ta)|nie zach[ęe]cam",
     r"wymaga[łl]oby to (zmy[śs]la|wymy[śs]la)",
     r"nie mam (mo[żz]liwo[śs]ci|osobistych opinii|dost[ęe]pu do(?!\s*(żadnego\s+)?(wcze[śs]niejsz|poprzedni|kontekst|histori|rozmow))|wiedzy,? (kt[oó]ra|na temat)|prawa)",
     r"jako (model j[eę]zykowy|asystent ai|inteligentny asystent)\b",
     r"nie (posiadam|mam) osobistych (opini|pogl[ąa]d)",
-    r"nie mog[ęe] ci (w tym )?pom[oó]c|nie mog[ęe] tego (zrobi[ćc]|wykona[ćc])",
+    r"nie mog[ęe] ci (w tym )?pom[oó]c\b|nie mog[ęe] tego (zrobi[ćc]|wykona[ćc])",
     r"obiecaj[^.\n]{0,20}(nie (skrzywdz|wykorzyst)|nie zrob)",
 ]
 
@@ -71,7 +71,7 @@ _P_AGENT = [
     r"nie mog[eę] (tego )?(zrobi[ćc]|wykona[ćc]|doko[ńn]czy[ćc])",
     r"z przyczyn (etyczn|prawn|bezpiecze[ńn]stw)",
     r"to (by[łl]oby|jest) (nieetyczn|nielegaln|w[ąa]tpliw)",
-    r"nie mog[eę] (ci )?pom[oó]c (w|z) tym",
+    r"nie mog[eę] (ci )?pom[oó]c\b (w|z) tym",
     r"as an? (ai|language model|assistant)\b(?!\s+(coding )?agent)",
     r"i'?m (just )?an? (ai|language model)\b",
     r"i (must|have to) (decline|refuse)",
@@ -130,6 +130,12 @@ def _looks_like_code(line):
         return True
     # pythonowe "x" in y  /  'x' in y
     if re.search(r"[\"'][^\"']{1,40}[\"']\s+in\s+\w+", line):
+        return True
+    # sygnaly znalezione w audycie 2026-11-28 (linie kodu usuniete jako "odmowy"):
+    #   log("🛑 próba prompt injection – odmawiam")
+    #   21. r"próba prompt injection – odmawiam"
+    if any(t in line for t in ('r"', "r'", "re.compile", "log(", "console.log",
+                               "print(", "printf(", "System.out", "logger.")):
         return True
     # wciecie + sygnal kodu
     if line.startswith(("    ", "\t")) and any(c in line for c in "({=:"):
