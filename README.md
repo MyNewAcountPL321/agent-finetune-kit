@@ -109,7 +109,32 @@ scripts/     cały pipeline (Python + bash)
 templates/   szablon czatu, schematy narzędzi, prompt systemowy Cline, Modelfile
 examples/    przykładowe lekcje (format)
 tests/       zadania A/B i bramki jakości agenta
+benchmark/   138 promptów (10 kategorii) + sprawdzenia automatyczne
 ```
+
+---
+
+## 📥 Skąd pobrać dane treningowe
+
+Pełna lista źródeł z linkami, licencjami i skryptami pobierającymi:
+**[`DATA_SOURCES.md`](DATA_SOURCES.md)**
+
+Skrót — 4 datasety z HuggingFace użyte w treningu:
+
+| dataset | link |
+|---|---|
+| `braindao/solidity-base-sft-300k-v1` | https://huggingface.co/datasets/braindao/solidity-base-sft-300k-v1 |
+| `samscrack/solidity-audit-cot` | https://huggingface.co/datasets/samscrack/solidity-audit-cot |
+| `s3nh/alpaca-dolly-instruction-only-polish` | https://huggingface.co/datasets/s3nh/alpaca-dolly-instruction-only-polish |
+| `TIGER-Lab/MathInstruct` | https://huggingface.co/datasets/TIGER-Lab/MathInstruct |
+
+```bash
+bash scripts/pobierz_datasety.sh      # krypto / Solidity / audyt (~80 GB)
+bash scripts/pobierz_teoria_hf.sh     # matematyka, blockchain, polski (~47 GB)
+```
+
+W repo jest też 10 dalszych datasetów **zarezerwowanych na pretrenowanie (CPT)** —
+lista w `DATA_SOURCES.md`. Sesje Cline są prywatne i nie są publikowane.
 
 ---
 
